@@ -3026,7 +3026,7 @@ review = "674cfddf8712eec9027610bd2b787f10770726ec4ba816448b31e0355e9bfb51"
 
 [internal.solar_os_chat_init]
 reason = "Boot installs the built-in gateway messaging provider in the class registry."
-review = "f4a9df21c5854b45f297edb9cffb38cefa17f16ddd70e2da02a0b5ab12cf5255"
+review = "448a1f584de9f3ba7fd4bfb5190a4aa8b14c9c1b24c3789ee1ecc2acb2a42ac0"
 
 [internal.solar_os_display_init]
 reason = "Boot registers the board display Driver and its Core presenter. Applications discover logical targets through display."
@@ -3110,7 +3110,7 @@ review = "b9f0d8f6e158c343bdcb6ee588b3a111c04b1104edcc9cf620ff6e824a63eed5"
 
 [internal.solar_os_sc2_provider_init]
 reason = "Startup registers the built-in SC2 class in the messaging registry."
-review = "32582eb053d8a1a2c87327b678713d377a79edbcf29c368df9cba1ebf6c97956"
+review = "c23178ff9197e8e37706ae8535e5ade4a77163dc61b77aabe749613782b7501f"
 
 [internal.solar_os_sensors_init]
 reason = "Boot activates sensor discovery and refreshes the associated Core streams."
@@ -3404,9 +3404,13 @@ review = "ac01412c406b063472dcb4459af247d3f0b78cfb686d33c8142250640fd1ac90"
 reason = "Boot attaches controller-backed board defaults before it configures their input pins."
 review = "cbb088d4d2f952c0ec62af70f9bb0740f36e12aa17624288a723cd301b96d157"
 
+[internal.solar_os_messaging_mark_delivered]
+reason = "The MeshCore engine records an acknowledgement that arrives after its message left the outbox."
+review = "c8a3845c221d5c0c28c3c8c3d376e0a748b57a26362f2b1fa603cc48e4fc6d78"
+
 [internal.solar_os_messaging_class_detach_all]
 reason = "A native provider atomically closes dispatch before freeing its own instance contexts."
-review = "3b14c9997858351636599b2aaca75ce690eed84db5d9c5dd9f64aeef3bf2fd0b"
+review = "a9e7134fb6f6abf4396ff78518d8a4e4fe4cbebf847af53896972d1be236ed3b"
 
 [internal.solar_os_meshcore_worker_open]
 reason = "The job launcher leases the external MeshCore library while its transport worker is alive."
@@ -3422,7 +3426,7 @@ review = "0bcd2b4bc068b4608aa8242bef14baa1e1bdc00e98094e573b7aa4a9b56f697e"
 
 [internal.solar_os_meshcore_instances_init]
 reason = "Boot loads the installed MeshCore library and restores its messaging profiles."
-review = "94ffdc296d61b85e936a26a6b356f897ca82017a28a61cf6c40eebe0d83077e2"
+review = "00a72f88d909f33a38bdd6721bd302ab4b107fcee4d349b8c73f0199e710844c"
 
 [internal.solar_os_module_packages_init]
 reason = "Boot activates installed resident job and driver packages. Libraries are loaded by the separate library acquisition lifecycle."
@@ -4254,7 +4258,7 @@ review = "a0a22f01b18f68bf97e11bae538d7fed3a0657f44a163f6204d90c3f80225343"
 
 [internal.solar_os_messaging_settings_clear]
 reason = "Core wipes its private temporary credential form before releasing storage. Public settings operations copy caller-owned records and mask persisted secret values."
-review = "49be520886758eba99788dd65f8be3c4b5036cdcafbdee5df026479c3b3f251d"
+review = "e509734e6e7b6156c19a711553b658c7e625d0c01084bc14780c8c28b1d6263b"
 
 [internal.solar_os_lwip_route_configure]
 reason = "The WireGuard service replaces its private lwIP destination table while holding the lwIP Core lock. SDK netif pointers stay inside the network stack."
@@ -4506,91 +4510,91 @@ review = "3f9ca70ce7a93f16f0409f793284e6892e0007cee3891405621470782ea329bf"
 
 [internal.solar_os_meshcore_instance_begin]
 reason = "The Core ABI adapter obtains a task-local lease on one matching runtime. It interprets provider IDs and releases the lease before returning the result."
-review = "28cb8665ab8e0625b0634efbc250905e05e448a5b612d5d49bff36f1bce36e03"
+review = "ae1f26b689403fd375eeda61fd0203ecfe1f194f3757155e9c0a69985526d885"
 
 [internal.solar_os_meshcore_legacy_end]
 reason = "The firmware adapter releases the active library lease after ending the scoped provider operation."
-review = "a96094297f2951261556d52433ef4a7ac08aa0fd53305001c1fcfae2bf4a93c8"
+review = "367111964a9d987ae265523327115b6f6c41903797c29c68a22faa658871c320"
 
 [internal.solar_os_meshcore_instances_cancel]
 reason = "The Core job cancels pending backend I/O before joining its worker. Clients request job cancellation through the scheduler."
-review = "92ffafa3bf3f298e597ca7ae5dadd3d21644ae88d043cce43247d3edacf739ac"
+review = "d4c5108e4d90e69912a0e5976d5ff9e1e652fdfa24e7e0c4820a17cf16ed7f66"
 
 [internal.solar_os_gateway_instances_init]
 reason = "Boot prepares the Gateway stores and restores their profiles before the managed synchronizer starts."
-review = "56cfcd4e90969ad3c47782d7927d4ea691acfac67542d69a55d9ce851a450978"
+review = "59f0e6bae906a0c8162b5b82df87dad2ac9df5aa3f2170e601c1e535c3403add"
 
 [internal.solar_os_gateway_scope_enter]
 reason = "Core class callbacks and workers select their own task-local Gateway store while executing one provider operation."
-review = "eabc366918c7577d9bfcb8554969f044707491cbf7b3a11d2146f7bb4d73678d"
+review = "824e7a197ecf832d9dd40897b54c06b1d4cae410dcd6a940af6bd0e10fa1c88f"
 
 [internal.solar_os_gateway_scope_leave]
 reason = "Core callbacks restore the previous task-local store before releasing their runtime lease."
-review = "69b3b7d931a9f963cfdd0d734524c93f6a86c17c35d4de5a94a09dc987ba9b96"
+review = "302160c235aec66439897e19c82b34e7d123fd995040516b8821834a83a5f213"
 
 [internal.solar_os_gateway_current_id]
 reason = "Core workers resolve the active store's registry ID for their publications. Portable clients discover provider IDs from messages."
-review = "07917f6ba2d42b3c773e1c6ca7fdc6a27dcce2a35bb633382bdace08dc883dba"
+review = "d8b9b0353964fad1a5e5c9196d2b1177e49f2e3fa801bcfe9420f27ce5e82333"
 
 [internal.solar_os_gateway_current_name]
 reason = "Core uses the active store's label to identify generated worker and transport state. ABI callers receive it in provider discovery."
-review = "c4f498cfc821733b2c4fcdf66a02ea1d8ddcab23ae9affff075f8bd0ade8dde5"
+review = "c6d888bf1d92fd970b9a36e3bdb6c2fefb5021a049d9b067818b54c3fdca183e"
 
 [internal.solar_os_gateway_transport_slot]
 reason = "Core Gateway transport stores its worker-owned private network context in this slot."
-review = "f0e0bab380e5cb4d825805ad68da5f3752548addb23c4f87216ac18d03e20775"
+review = "0581206e782cdf7d0d4487af2c8a4ce573d61b2fbd832ba658f96c9787bcb832"
 
 [internal.solar_os_gateway_worker_slot]
 reason = "The managed synchronizer stores job state per Gateway instance while using its worker locks."
-review = "138791a641c6f06d4a4ed9d1a121ea670fd2e88046f4f45f74d598949c20d6f5"
+review = "8b43c5983c9074321491f29bc1c743f8e7dbbab543ea353db32008c859d71b2d"
 
 [internal.solar_os_gateway_current_instance]
 reason = "Core passes an opaque private store to its child worker so that the task can bind the same provider context."
-review = "f3b3a36920212a0f055e8c5771b6308c2ec4e4a33212b3a3b06249a8238b7c85"
+review = "f8f67972ad3123786e26fba47f90491f5b30c643cd3dd6ef55c8969d88318259"
 
 [internal.solar_os_gateway_workers_lock]
 reason = "Core serializes its worker iteration, replacement and removal before borrowing a private store."
-review = "2416fa611dfd1f7650c41ae5a745f046efa2e74f02eedab8b03dfbefdc97520a"
+review = "861cae2ba0f37636881bd0eb29364d22de75ae246196ff66e2964ea3b5560780"
 
 [internal.solar_os_gateway_workers_unlock]
 reason = "Core releases the worker iteration and provider retirement lock after its private store access."
-review = "08c6f69681e36f325814885556bf69e8b9a26db6a2b8af47fe55a5227635e88b"
+review = "941db370d823bbffa8be6672b76e269fb21c67613a5e6ceb8901cdb7558cb255"
 
 [internal.solar_os_gateway_instance_next]
 reason = "Core workers iterate their private stores while holding their worker lock. Applications discover registered providers through messages."
-review = "98e3b9b438a85a1ea295fe385093ad4ea7df6cbc4e67fcee8a43de6e2a255eaa"
+review = "55fdd5201a9d0ad6850401dc285c4aabbd5896550de29e1cc1b599015039c3fb"
 
 [internal.solar_os_gateway_set_runtime_hooks]
 reason = "Core installs the Gateway supervisor's static prepare and destroy hooks before starting its worker. Clients control that same supervisor through the ABI."
-review = "098e1d4e810028bd4ae65e50ede29fc60956e7fee32c96c7507244229fae9059"
+review = "f9977deb61c4c603358598e09bf1775aa0d2506ae991f5164ccc2888e727f5fd"
 
 [internal.solar_os_chat_get_config]
 reason = "The Core Gateway transport reads a private credential snapshot for authentication. Public Gateway settings and status report whether the token is set."
-review = "9e91fff7259e50a4d49a71b3d3e43042b732b1d253675c2c44c8ecbc03b0303a"
+review = "35b5cb6c606bc48dca97ac8826e28254a0ef490187393a773e2e6b75319ca088"
 
 [internal.solar_os_chat_outbox_peek]
 reason = "The Core supervisor takes the next wire-specific join, leave or delete command for the selected Gateway. Applications use the messaging and Gateway operations that queue these commands."
-review = "a5684559b9262d4e046522f6b0688629b119f42949ee3e435d206337428ca3e0"
+review = "5667d7083dab10502f667ec4f12db96d50e198d1f17989dc5f6eb8025d175e24"
 
 [internal.solar_os_chat_outbox_ack]
 reason = "The Core Gateway supervisor retires a wire command after the transport acknowledges submission."
-review = "729fb39033a9cb06154dec5ced469b37783e6cfc70f897637197fdd37f170716"
+review = "5ab6eb6752aed218463de0c4952a9193078300a04192dba3cd3d42b4b8ffc187"
 
 [internal.solar_os_gateway_sync_publish]
 reason = "The Core supervisor projects wire events into Gateway diagnostics and the shared messaging journal. Public clients read the resulting records."
-review = "8b85508717313251ee993b9a9340a7410112f60efac0340cda0767751803e2a0"
+review = "002e9e65bad17e751e3868d0e75bd1222b7a4955bf543779a4d7d9be99f2d8dd"
 
 [internal.solar_os_gateway_sync_set_status]
 reason = "The Core Gateway supervisor owns transport health and publishes it into the shared messaging provider registry."
-review = "517264fbdd6d84af6f13445ae1b12a242fadad74d92c18ed21fa38eee0d689d9"
+review = "89d1192dedcb2f95c92430391fb4f13532614cfffec5dbc26a51bd0360a22f35"
 
 [internal.solar_os_chat_gateway_transport_prepare_remove]
 reason = "The Core Gateway supervisor joins the child connection before releasing its instance."
-review = "6a3b4c67ed62d4a2ae7428bc8a140232f1a1e6fcb41ad9419b59f5108b3aaf9d"
+review = "96470c8f207b9c24b9cfe703767a07eddf26bd4eca93dbfdd358b63ebce5b0de"
 
 [internal.solar_os_chat_gateway_transport_destroy]
 reason = "Core releases the scoped transport queues and private buffers after its child task has stopped."
-review = "d7b494eceb5ecb16e3c1c6908170a995d21365d43ccb9a78ec8f5f35ddf2a608"
+review = "8d2e83f6737c7a35573afe8b5d94f551e18db4b35ad25cb7a75db7b406411aa9"
 
 [internal.solar_os_email_init]
 reason = "Boot restores the saved mailbox and initializes the shared message store. Each public Email operation also ensures initialization before using it."
@@ -4642,7 +4646,7 @@ review = "7b360b8a24d85c9413023832275f76d04e8dada48d4b24b8fae96ec924085854"
 
 [internal.solar_os_irc_init]
 reason = "Boot restores persisted IRC provider instances and registers the shared messaging class. IRC service operations initialize the registry as needed."
-review = "40061846de0ef08865cdccac81de50fc72eb1cc190761ff501f69010be719417"
+review = "eb3e493a1660e047f8b5920dab4d23ee912afad787c7e7cf48c0925855e36a9d"
 
 [internal.solar_os_email_sync_begin]
 reason = "Core reserves the configured mailbox and snapshots credentials for its IMAP transport. The public fetch operation uses the credentials within Core."
@@ -4678,27 +4682,27 @@ review = "ddfaa6e6ce6f432547ffa42fe023a0486805f2cd78d76a7cc646ebe28c80aa64"
 
 [internal.solar_os_messaging_settings_form]
 reason = "Built-in classes copy static C form templates into the same owned record that portable class callbacks fill."
-review = "82d6d59a59755576a388f30092154f7f474f125d1d831a9530426918d76dcfeb"
+review = "8ed245a8e49da589955293e015747ee604d5b5400ffa3c8bdf52f47841d4d1b3"
 
 [internal.solar_os_messaging_settings_value]
 reason = "Built-in classes fill one field of a copied form while masking secrets. The registry applies the same secret redaction to all provider callbacks before returning form values."
-review = "42ffb48179bab62837396d063b5e72e3ead73fc48a24628703a40b62aa0a6f42"
+review = "502c185473944f10ff053b80e989857b0ba5ae215153315f802e960ae5ef66af"
 
 [internal.solar_os_messaging_instance_register]
 reason = "Core restores existing profile identities and binds built-in transport instances at boot. Portable classes allocate an ID through create_instance and attach only to matching saved profiles."
-review = "4391c1c56ed0565f211da1ff743051b228c0e8d39831cd67f3642e4af82a6ae4"
+review = "cb6e68b6db58185359e77b02472ea6594a3b0711b57c95fdbc94f7d4ebb44a9f"
 
 [internal.solar_os_messaging_provider_register]
 reason = "Legacy Core registration supplies an existing reserved ID to the profile registry. Portable transports get their IDs from the shared class registry."
-review = "508f8c8537bedb8c808217b178e04b697c05f67a7f3b9d978cfd99277025a172"
+review = "e87140876ebad8021b7a77e387782380537f9492020916f93ba54187ef84b599"
 
 [internal.solar_os_sc2_relay_config_valid]
 reason = "Core validates the persisted SC2 format, including admission credentials and reserved version fields. Public profile and message operations validate endpoint syntax and complete configurations through the same service."
-review = "c49ec8339d7ff42ff27f4e6661865cb294208e108ef2ce596fce78b7b842b8e8"
+review = "b5675013590386f519769f59fe47422533d2e915a9ba52900c6629b677a1b507"
 
 [internal.solar_os_sc2_provider_set_transport]
 reason = "Core binds the SC2 provider to its relay worker at boot. The relay service owns its transport notifications, and portable callers use its start and stop operations and the shared Messaging profile settings."
-review = "0294d27541d0d97de2d970ccd90873815c063b4e2531cbfb90047c9328875b96"
+review = "c5c9c63ab91797751f35836ada8cfddf927cfff17467f22bca85597875338b93"
 
 [internal.solar_os_sc2_sync_install]
 reason = "Core installs its provider notification callback during boot. The callback refreshes a running relay worker when a profile changes through Messaging."

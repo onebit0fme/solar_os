@@ -19,6 +19,7 @@
 #include "solar_os_identity.h"
 #include "solar_os_link.h"
 #include "solar_os_link_stream.h"
+#include "solar_os_log.h"
 #include "solar_os_memory.h"
 #include "solar_os_messaging_lifecycle.h"
 #include "solar_os_radio.h"

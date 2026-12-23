@@ -31,6 +31,15 @@ void esp_log(esp_log_config_t config, const char *tag, const char *format, ...)
     va_end(args);
 }
 
+esp_err_t solar_os_log_write(solar_os_log_level_t level, const char *tag, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    esp_err_t result = platform->call_solar_os_log_vwrite(level, tag, format, args);
+    va_end(args);
+    return result;
+}
+
 int snprintf(char *buffer, size_t size, const char *format, ...)
 {
     va_list args;

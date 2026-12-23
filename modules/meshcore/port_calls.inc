@@ -115,3 +115,5 @@ MESHCORE_PORT(RADIO, esp_err_t, solar_os_radio_handle_receive, (const solar_os_r
 MESHCORE_PORT(RADIO, esp_err_t, solar_os_radio_handle_send, (const solar_os_radio_handle_t *handle, const solar_os_radio_packet_t *packet, uint32_t timeout_ms), (handle, packet, timeout_ms))
 MESHCORE_PORT(RADIO, esp_err_t, solar_os_radio_handle_set_state, (const solar_os_radio_handle_t *handle, solar_os_radio_state_t state), (handle, state))
 MESHCORE_PORT(RADIO, esp_err_t, solar_os_radio_release, (solar_os_radio_handle_t *handle), (handle))
+MESHCORE_PORT(COMMON, esp_err_t, solar_os_messaging_mark_delivered, (solar_os_message_key_t key), (key))
+MESHCORE_PORT(COMMON, esp_err_t, solar_os_log_vwrite, (solar_os_log_level_t level, const char *tag, const char *fmt, va_list args), (level, tag, fmt, args))
