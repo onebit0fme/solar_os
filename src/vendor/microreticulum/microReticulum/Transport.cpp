@@ -389,7 +389,7 @@ DestinationEntry empty_destination_entry;
 
 	_jobs_running = false;
 
-#if defined(RNS_USE_FS) && RNS_PERSIST_KNOWN_DESTINATIONS
+#if defined(RNS_USE_FS) && RNS_PERSIST_DESTINATION_STAMPS
 	// Initialize the destination stamp store regardless of transport
 	// mode: leaf nodes announce too, and re-mining announce stamps
 	// after every boot is far more costly than persisting them
@@ -399,10 +399,11 @@ DestinationEntry empty_destination_entry;
 		microStore::set_time_offset(Utilities::OS::getTimeOffset() / 1000);
 #endif
 		TRACE("Initializing destination stamp store...");
-		Identity::_stamp_store.init(Utilities::OS::get_filesystem(), "./stamps/", false,
+		const std::string stamps_path = std::string(Reticulum::storagepath()) + "/stamps/";
+		Identity::_stamp_store.init(Utilities::OS::get_filesystem(), stamps_path.c_str(), false,
 			RNS_DESTINATION_STAMPS_SEGMENT_SIZE, RNS_DESTINATION_STAMPS_SEGMENT_COUNT);
 	}
-#endif // RNS_USE_FS && RNS_PERSIST_KNOWN_DESTINATIONS
+#endif // RNS_USE_FS && RNS_PERSIST_DESTINATION_STAMPS
 
 	// Start job loops
 	// CBA Threading

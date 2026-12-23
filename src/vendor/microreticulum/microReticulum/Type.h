@@ -87,6 +87,12 @@
 #define RNS_PERSIST_KNOWN_DESTINATIONS 1
 #endif
 
+// Announce stamps are kept wherever known destinations are, unless set apart:
+// a stamp costs minutes to compute and takes a few bytes to store
+#ifndef RNS_PERSIST_DESTINATION_STAMPS
+#define RNS_PERSIST_DESTINATION_STAMPS RNS_PERSIST_KNOWN_DESTINATIONS
+#endif
+
 // RNS_PERSIST_HASHLIST enabled by default
 #ifndef RNS_PERSIST_HASHLIST
 #define RNS_PERSIST_HASHLIST 1

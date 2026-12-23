@@ -46,6 +46,7 @@ def build(root, sdk, output):
         args.extend(["-fPIC", "-fvisibility=hidden", "-DSOLAR_OS_RETICULUM_EXTERNAL=1",
                      "-DUSTORE_USE_UNIVERSALFS=1", "-DRNS_USE_FS=1", "-DRNS_LOG_LEVEL=4",
                      "-DRNS_PERSIST_PATHS=0", "-DRNS_PERSIST_KNOWN_DESTINATIONS=0",
+                     "-DRNS_PERSIST_DESTINATION_STAMPS=1",
                      "-DRNS_PERSIST_HASHLIST=0", "-DRNS_RESOURCE_MAX_TRANSFER_SIZE=131072",
                      "-I" + str(ENGINE), "-I" + str(root / "src/vendor/microreticulum"),
                      "-I" + str(root / "components/wireguard_lwip/src")])
