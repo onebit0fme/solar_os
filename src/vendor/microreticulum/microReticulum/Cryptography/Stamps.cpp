@@ -299,8 +299,8 @@ namespace {
 	bool always_valid = (target.data()[0] != 0);
 	rounds = 0;
 	stamp = random(size);
-	if (!always_valid && size > 0 && workblock.size() + size <= StampSearch::MAX_MESSAGE) {
-		uint8_t candidate[StampSearch::MAX_MESSAGE];
+	if (!always_valid && StampSearch::searchable(workblock.size(), size)) {
+		uint8_t candidate[StampSearch::MAX_TAIL];
 		memcpy(candidate, stamp.data(), size);
 		if (!StampSearch::search(workblock.data(), workblock.size(), candidate, size,
 				target.data() + 1, STOP_CHECK_INTERVAL, should_stop, rounds)) return false;

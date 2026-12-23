@@ -5,18 +5,26 @@
 #include <string.h>
 
 // The inner loop of the detached stamp search. A stamp of cost 25 takes 2^25
-// digests on average, so the loop allocates nothing and hashes the one block
-// that holds the workblock and the stamp directly. Only the starting stamp
-// needs to be random: SHA-256 makes consecutive candidates independent.
+// digests on average, so the loop allocates nothing and hashes only the last
+// block, which holds the stamp; the blocks before it never change. Only the
+// starting stamp needs to be random: SHA-256 makes consecutive candidates
+// independent.
 
 namespace RNS { namespace Cryptography { namespace StampSearch {
 
-	// Longest workblock and stamp that still fit one padded SHA-256 block
-	constexpr size_t MAX_MESSAGE = 55;
+	constexpr size_t BLOCK = 64;
+
+	// Longest end of a message that fits one block with its padding
+	constexpr size_t MAX_TAIL = 55;
+
+	// Whether the stamp falls entirely in the last block of the message
+	inline bool searchable(size_t workblock_size, size_t stamp_size) {
+		return stamp_size > 0 && workblock_size % BLOCK + stamp_size <= MAX_TAIL;
+	}
 
 	inline uint32_t rotr(uint32_t x, unsigned n) { return (x >> n) | (x << (32 - n)); }
 
-	inline void compress(const uint32_t block[16], uint32_t out[8]) {
+	inline void compress(const uint32_t H[8], const uint32_t block[16], uint32_t out[8]) {
 		static const uint32_t K[64] = {
 			0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
 			0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -26,9 +34,6 @@ namespace RNS { namespace Cryptography { namespace StampSearch {
 			0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
 			0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
 			0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-		};
-		static const uint32_t H[8] = {
-			0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 		};
 		uint32_t w[16];
 		memcpy(w, block, sizeof(w));
@@ -50,28 +55,36 @@ namespace RNS { namespace Cryptography { namespace StampSearch {
 	// Searches from the given stamp, counting up in its last bytes, until a
 	// digest does not exceed target (32 bytes, big-endian) or should_stop()
 	// is true, asked every `interval` rounds. Returns whether stamp is valid.
-	// The message must not be longer than MAX_MESSAGE, nor the stamp empty.
+	// The sizes must be searchable().
 	template <typename Stop>
 	bool search(const uint8_t* workblock, size_t workblock_size, uint8_t* stamp, size_t stamp_size,
 			const uint8_t* target, uint32_t interval, Stop&& should_stop, uint32_t& rounds) {
-		const size_t size = workblock_size + stamp_size;
-		uint8_t message[64] = {0};
-		if (workblock_size > 0) memcpy(message, workblock, workblock_size);
-		memcpy(message + workblock_size, stamp, stamp_size);
-		message[size] = 0x80;
-		message[62] = (uint8_t)((size * 8) >> 8);
-		message[63] = (uint8_t)(size * 8);
-
-		uint32_t block[16], limit[8], digest[8];
 		auto load = [](const uint8_t* p) {
 			return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 		};
+		uint32_t state[8] = {
+			0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+		};
+		uint32_t block[16], limit[8], digest[8];
+		const uint64_t bits = (uint64_t)(workblock_size + stamp_size) * 8;
+		for (; workblock_size >= BLOCK; workblock += BLOCK, workblock_size -= BLOCK) {
+			for (size_t i = 0; i < 16; ++i) block[i] = load(workblock + 4 * i);
+			compress(state, block, digest);
+			memcpy(state, digest, sizeof(state));
+		}
+
+		const size_t size = workblock_size + stamp_size;
+		uint8_t message[BLOCK] = {0};
+		if (workblock_size > 0) memcpy(message, workblock, workblock_size);
+		memcpy(message + workblock_size, stamp, stamp_size);
+		message[size] = 0x80;
+		for (size_t i = 0; i < 8; ++i) message[BLOCK - 1 - i] = (uint8_t)(bits >> (8 * i));
 		for (size_t i = 0; i < 16; ++i) block[i] = load(message + 4 * i);
 		for (size_t i = 0; i < 8; ++i) limit[i] = load(target + 4 * i);
 
 		uint32_t since_check = 0;
 		while (true) {
-			compress(block, digest);
+			compress(state, block, digest);
 			size_t i = 0;
 			while (i < 7 && digest[i] == limit[i]) ++i;
 			if (digest[i] <= limit[i]) {
