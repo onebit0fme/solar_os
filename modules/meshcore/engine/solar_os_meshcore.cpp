@@ -18,7 +18,6 @@ extern "C" {
 #include "solar_os_config.h"
 #include "esp_check.h"
 #include "esp_random.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -297,14 +296,15 @@ public:
 
     void begin() override
     {
-        last_error_ =
-            solar_os_radio_handle_set_state(&handle_, SOLAR_OS_RADIO_STATE_RX);
-        receive_mode_ = last_error_ == ESP_OK;
+        (void)listen();
     }
 
     int recvRaw(uint8_t *bytes, int size) override
     {
         if (bytes == nullptr || size <= 0 || pending_send_) {
+            return 0;
+        }
+        if (lost_ && !recover()) {
             return 0;
         }
         solar_os_radio_packet_t packet{};
@@ -314,8 +314,8 @@ public:
             return 0;
         }
         if (error != ESP_OK) {
-            last_error_ = error;
             receive_errors_++;
+            lose(error);
             return 0;
         }
         if (!packet.crc_ok || packet.len == 0U) {
@@ -396,6 +396,10 @@ public:
             send_errors_++;
             return false;
         }
+        if (lost_ && !recover()) {
+            send_errors_++;
+            return false;
+        }
         solar_os_radio_packet_t packet{};
         packet.len = (size_t)length;
         memcpy(packet.data, bytes, packet.len);
@@ -406,10 +410,11 @@ public:
         last_error_ =
             solar_os_radio_handle_send(&handle_, &packet, timeout);
         if (last_error_ != ESP_OK) {
+            const esp_err_t error = last_error_;
             send_errors_++;
-            (void)solar_os_radio_handle_set_state(
-                &handle_, SOLAR_OS_RADIO_STATE_RX);
-            receive_mode_ = true;
+            if (listen()) {
+                last_error_ = error;
+            }
             return false;
         }
         pending_send_ = true;
@@ -430,9 +435,7 @@ public:
         }
         pending_send_ = false;
         completion_armed_ = false;
-        last_error_ =
-            solar_os_radio_handle_set_state(&handle_, SOLAR_OS_RADIO_STATE_RX);
-        receive_mode_ = last_error_ == ESP_OK;
+        (void)listen();
     }
 
     void loop() override
@@ -462,10 +465,66 @@ public:
     uint32_t completed() const { return completed_; }
     uint32_t sendErrors() const { return send_errors_; }
     uint32_t receiveErrors() const { return receive_errors_; }
+    uint32_t recoveries() const { return recoveries_; }
     esp_err_t lastError() const { return last_error_; }
     solar_os_radio_handle_t handle() const { return handle_; }
 
 private:
+    static constexpr uint32_t kRecoverIntervalMs = 1000U;
+
+    // A radio driver drops its settings after a failure it could not see the
+    // end of, and refuses to send or listen until it is configured again.
+    void lose(esp_err_t error)
+    {
+        last_error_ = error;
+        receive_mode_ = false;
+        if (!lost_) {
+            lost_ = true;
+            SOLAR_OS_LOGW("meshcore", "radio stopped listening: error 0x%x",
+                          (unsigned)error);
+        }
+    }
+
+    bool listen()
+    {
+        const esp_err_t error = solar_os_radio_handle_set_state(
+            &handle_, SOLAR_OS_RADIO_STATE_RX);
+        if (error != ESP_OK) {
+            lose(error);
+            return false;
+        }
+        last_error_ = ESP_OK;
+        receive_mode_ = true;
+        return true;
+    }
+
+    bool recover()
+    {
+        const uint32_t now = (uint32_t)solar_os_time_uptime_ms();
+        if (recover_tried_ && now - recover_ms_ < kRecoverIntervalMs) {
+            return false;
+        }
+        recover_tried_ = true;
+        recover_ms_ = now;
+        const esp_err_t error =
+            solar_os_radio_handle_configure(&handle_, &config_);
+        if (error != ESP_OK) {
+            last_error_ = error;
+            return false;
+        }
+        if (!listen()) {
+            return false;
+        }
+        lost_ = false;
+        recoveries_++;
+        SOLAR_OS_LOGW("meshcore", "radio configured again and listening");
+        return true;
+    }
+
+    bool lost_ = false;
+    bool recover_tried_ = false;
+    uint32_t recover_ms_ = 0;
+    uint32_t recoveries_ = 0;
     solar_os_radio_handle_t handle_;
     solar_os_radio_config_t config_;
     bool receive_mode_ = false;
@@ -1398,17 +1457,18 @@ private:
 
     void logRadioStats()
     {
-        const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000ULL);
+        const uint32_t now = (uint32_t)solar_os_time_uptime_ms();
         if (stats_logged_ms_ != 0U && now - stats_logged_ms_ < 300000U) {
             return;
         }
         const uint32_t rx = radio_.received();
         const uint32_t rx_errors = radio_.receiveErrors();
         const uint32_t tx = radio_.completed();
-        SOLAR_OS_LOGI(DM_TAG, "radio last %u s: heard %u, garbled %u, sent %u, contacts %u",
+        SOLAR_OS_LOGI(DM_TAG, "radio last %u s: heard %u, garbled %u, sent %u, recovered %u, contacts %u",
                       (unsigned)((now - stats_logged_ms_) / 1000U),
                       (unsigned)(rx - stats_rx_), (unsigned)(rx_errors - stats_rx_errors_),
-                      (unsigned)(tx - stats_tx_), (unsigned)contacts_loaded_);
+                      (unsigned)(tx - stats_tx_), (unsigned)radio_.recoveries(),
+                      (unsigned)contacts_loaded_);
         stats_logged_ms_ = now;
         stats_rx_ = rx;
         stats_rx_errors_ = rx_errors;
