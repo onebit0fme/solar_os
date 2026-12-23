@@ -17,6 +17,7 @@
 #include "Hashes.h"
 #include "HKDF.h"
 #include "Random.h"
+#include "StampSearch.h"
 #include "X25519.h"
 
 #include <math.h>
@@ -298,6 +299,15 @@ namespace {
 	bool always_valid = (target.data()[0] != 0);
 	rounds = 0;
 	stamp = random(size);
+	if (!always_valid && size > 0 && workblock.size() + size <= StampSearch::MAX_MESSAGE) {
+		uint8_t candidate[StampSearch::MAX_MESSAGE];
+		memcpy(candidate, stamp.data(), size);
+		if (!StampSearch::search(workblock.data(), workblock.size(), candidate, size,
+				target.data() + 1, STOP_CHECK_INTERVAL, should_stop, rounds)) return false;
+		stamp = Bytes(candidate, size);
+		value = stamp_value(workblock, stamp);
+		return true;
+	}
 	uint32_t since_check = 0;
 	while (true) {
 		if (always_valid || !be_less(target.data() + 1, sha256(workblock + stamp).data(), 32)) {
