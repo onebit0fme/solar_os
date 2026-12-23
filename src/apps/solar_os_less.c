@@ -45,13 +45,7 @@ static void *less_app_state;
 
 static solar_os_shell_io_t *less_io(solar_os_context_t *ctx)
 {
-    solar_os_shell_io_t *io = solar_os_context_shell_io(ctx);
-    if (io == NULL || solar_os_shell_io_kind(io) == SOLAR_OS_SHELL_IO_KIND_NONE) {
-        solar_os_shell_io_init_terminal(&less_fallback_io, solar_os_context_terminal(ctx));
-        solar_os_context_set_shell_io(ctx, &less_fallback_io);
-        io = &less_fallback_io;
-    }
-    return io;
+    return solar_os_shell_io_with_fallback(ctx, &less_fallback_io, true);
 }
 
 static const char *less_app_name(void)
@@ -382,7 +376,7 @@ static bool less_source_highlighted(size_t offset)
 {
     return less_state.search.match_valid &&
         offset >= less_state.search.match.offset &&
-        offset < less_state.search.match.offset + less_state.search.query_len;
+        offset < less_state.search.match.offset + less_state.search.match.length;
 }
 
 static void less_write_source_byte(solar_os_shell_io_t *io,

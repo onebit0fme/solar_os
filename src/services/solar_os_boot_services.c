@@ -13,7 +13,7 @@
 #endif
 #if SOLAR_OS_PACKAGE_SERVICE_SC2_PROVIDER
 #include "solar_os_sc2_provider.h"
-#if SOLAR_OS_PACKAGE_JOB_SC2_SYNC
+#if SOLAR_OS_PACKAGE_SERVICE_SC2_RELAY
 #include "solar_os_sc2_sync.h"
 #endif
 #endif
@@ -24,6 +24,9 @@
 #include "solar_os_board_caps.h"
 #include "solar_os_buttons.h"
 #include "solar_os_cdc.h"
+#if SOLAR_OS_PACKAGE_SERVICE_USB_HOST
+#include "solar_os_usb.h"
+#endif
 #if SOLAR_OS_PACKAGE_SERVICE_GATEWAY
 #include "solar_os_chat.h"
 #endif
@@ -106,14 +109,28 @@ void solar_os_boot_services_init(uint32_t now_ms)
         SOLAR_OS_LOGW(TAG, "Port service unavailable: %s", esp_err_to_name(port_err));
     }
 
+#if SOLAR_OS_PACKAGE_SERVICE_USB_HOST
+    const esp_err_t usb_err = solar_os_usb_init();
+    if (usb_err != ESP_OK) {
+        SOLAR_OS_LOGW(TAG, "USB unavailable: %s", esp_err_to_name(usb_err));
+    }
+#elif SOLAR_OS_PACKAGE_SERVICE_USB_CDC
     if (solar_os_board_has(SOLAR_OS_BOARD_CAP_CDC)) {
-        const esp_err_t cdc_err = solar_os_cdc_init();
+        const esp_err_t cdc_err =
+#if SOLAR_OS_BOARD_USB_DEFAULT_OFF
+            solar_os_cdc_deinit();
+#else
+            solar_os_cdc_init();
+#endif
         if (cdc_err != ESP_OK) {
             SOLAR_OS_LOGW(TAG, "CDC port unavailable: %s", esp_err_to_name(cdc_err));
         }
+    }
+#endif
+    if (solar_os_board_has(SOLAR_OS_BOARD_CAP_CDC) && !SOLAR_OS_BOARD_USB_DEFAULT_OFF) {
 #if SOLAR_OS_PACKAGE_SERVICE_HID
         const esp_err_t hid_err = solar_os_hid_init();
-        if (hid_err != ESP_OK) {
+        if (hid_err != ESP_OK && hid_err != ESP_ERR_NOT_SUPPORTED) {
             SOLAR_OS_LOGW(TAG, "USB HID unavailable: %s", esp_err_to_name(hid_err));
         }
 #endif
@@ -214,7 +231,7 @@ void solar_os_boot_services_init(uint32_t now_ms)
     if (irc_err != ESP_OK) SOLAR_OS_LOGW(TAG, "IRC unavailable: %s", esp_err_to_name(irc_err));
 #endif
 
-#if SOLAR_OS_PACKAGE_JOB_SC2_SYNC
+#if SOLAR_OS_PACKAGE_SERVICE_SC2_RELAY
     solar_os_sc2_sync_install(); /* notify an already-running worker of instance changes */
 #endif
 #if SOLAR_OS_PACKAGE_SERVICE_SC2_PROVIDER
@@ -229,7 +246,9 @@ void solar_os_boot_services_init(uint32_t now_ms)
 
 #if SOLAR_OS_PACKAGE_SERVICE_MESHCORE_COMMON
     const esp_err_t meshcore_instances_err = solar_os_meshcore_instances_init();
-    if (meshcore_instances_err != ESP_OK) SOLAR_OS_LOGW(TAG, "MeshCore instances unavailable: %s", esp_err_to_name(meshcore_instances_err));
+    if (meshcore_instances_err != ESP_OK && meshcore_instances_err != ESP_ERR_NOT_FOUND) {
+        SOLAR_OS_LOGW(TAG, "MeshCore instances unavailable: %s", esp_err_to_name(meshcore_instances_err));
+    }
 #endif
 
 #if SOLAR_OS_PACKAGE_SERVICE_UART

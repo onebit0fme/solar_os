@@ -2,6 +2,17 @@
 # Keep target IDs aligned with boards/manifests and doc/manual/boards.md.
 schema = 1
 
+[devices.seeed_sensecap_watcher]
+display = "412×412 SPD2010 QSPI color LCD with PWM brightness."
+keyboard = "Pair a BLE keyboard for typing. SPD2010 capacitive touch; wheel supplies Up/Down. Wheel push is KEY: short press Enter, long press BLE pairing."
+sound = "ES8311 speaker output and ES7243E microphone capture on shared I2S."
+storage = "microSD over SPI; internal FAT storage on 32 MB flash."
+connectivity = "Wi-Fi, BLE, dual USB-to-UART bridge, and optional native USB device/host on J2 GPIO19/20. Native USB defaults off; the shell starts on the display."
+power = "400 mAh battery with calibrated voltage monitoring and voltage-based percentage."
+sensors = "PCF8563 RTC; OV5647 JPEG sampling through factory Himax HX6538 firmware."
+expansion = "J2: 3.3 V output, 5 V input, two grounds, shared I2C SDA47/SCL48, and GPIO19/20 with ADC/PWM. J5 Grove: SCL48, SDA47, switched 3.3 V, GND."
+notes = "Use the bottom USB-C port for programming and an optional ESP32 UART shell; start it with session create shell uart0. The rear USB-C supplies power only. The included Himax processor supports model programming, slot management, and camera-bound inference pipelines. ES7243-equipped revisions require the alternate ADC driver/address described in the Watcher manual."
+
 [devices.solar_term]
 display = "400×300 ST7305 reflective LCD."
 keyboard = "KEY button; attach an external keyboard for typing."
@@ -17,11 +28,11 @@ display = "792×272 dual-SSD1683 e-paper."
 keyboard = "Rotary, menu, and exit controls; attach an external keyboard for typing."
 sound = "ICS-43432 microphone; shared PCM5102A stereo line output and MAX98357A speaker output; DAC and amplifier power enabled by default."
 storage = "microSD over SPI."
-connectivity = "Wi-Fi, BLE, and CH340 USB-to-UART console."
+connectivity = "Wi-Fi, BLE, CH340 USB-to-UART console, and native USB host through the I/O board's USB-C connector."
 power = "MAX17048G fuel gauge; solar charger and 5 V boost enabled by default on the I/O board."
 sensors = "DS3231MZ RTC with supercapacitor backup."
 expansion = "Shared I2C through Qwiic. GPIO18/19/20/38 are reserved for USB host wiring; GPIO21 holds the DAC and shared boost supplies enabled."
-notes = "Elecrow CrowPanel 5.79-inch with the SolarWriter v0.1 I/O board. The USB-C host connector requires separate firmware integration."
+notes = "Elecrow CrowPanel 5.79-inch with the SolarWriter v0.1 I/O board. `usb mode host` enables the USB-C host connector and switches VBUS through GPIO18; GPIO21 keeps the shared boost/audio rail enabled independently."
 
 [devices.freenove_esp32_s3_display_4_0]
 display = "480×320 ST7796 LCD with brightness control."
@@ -77,7 +88,7 @@ sensors = "PCF85063 RTC; SHTC3 temperature/humidity sensor; QMI8658 six-axis IMU
 expansion = "I2C and UART expansion."
 
 [devices.seeed_reterminal_e1003]
-display = "10.3-inch 1872×1404 IT8951/ED103TC2 grayscale e-paper; defaults to four gray levels and display scale 3 (624×468 logical canvas); 16 gray levels selectable."
+display = "10.3-inch 1872×1404 IT8951/ED103TC2 grayscale e-paper; defaults to four gray levels and display scale 3 (624×468 logical canvas); two-level monochrome and 16 gray levels selectable."
 keyboard = "GT911 capacitive touch and confirm/up/down buttons; hold UP for BLE pairing or DOWN for Escape; no built-in keyboard."
 sound = "PWM buzzer output and PDM microphone capture."
 storage = "microSD over SPI shared with the display; internal FAT storage on 32 MB flash."
@@ -85,6 +96,17 @@ connectivity = "Wi-Fi, BLE, and USB-to-UART console; start the console with sess
 power = "SY6974B charger monitoring and control; calibrated battery voltage with percentage estimated from voltage; confirm-button sleep/wake."
 sensors = "PCF8563 RTC; SHT40 temperature/humidity sensor."
 expansion = "J2: 3.3 V, GND, GPIO47, GPIO6/ADC, SCL20, and SDA19. GPIO6/47 support GPIO and PWM; onboard I2C remains shared."
+notes = "Native USB CDC and host mode are unavailable because GPIO19/20 carry onboard I2C. Format the internal storage volume after first installation if it contains no readable FAT filesystem."
+
+[devices.seeed_reterminal_e1001]
+display = "7.5-inch 800×480 UC8179/GDEY075T7 monochrome e-paper; display scale 2 (400×240 logical canvas)."
+keyboard = "Confirm/up/down buttons; hold UP for BLE pairing or DOWN for Escape; no touch or built-in keyboard."
+sound = "PWM buzzer output and PDM microphone capture."
+storage = "microSD over SPI shared with the display; internal FAT storage on 32 MB flash."
+connectivity = "Wi-Fi, BLE, and USB-to-UART console; start the console with session create shell uart0."
+power = "SY6974B charger monitoring and control; calibrated battery voltage with percentage estimated from voltage; confirm-button sleep/wake."
+sensors = "PCF8563 RTC; SHT40 temperature/humidity sensor."
+expansion = "J2: 3.3 V, GND, GPIO46, GPIO2/ADC, TX1 17, RX1 18, SCL20, and SDA19. GPIO2/17/18/46 support GPIO and PWM; onboard I2C remains shared."
 notes = "Native USB CDC and host mode are unavailable because GPIO19/20 carry onboard I2C. Format the internal storage volume after first installation if it contains no readable FAT filesystem."
 
 [devices.m5stack_papermono]
@@ -160,14 +182,63 @@ connectivity = "Wi-Fi, BLE, native USB CDC, and UART."
 sensors = "No onboard sensors configured."
 expansion = "I2C, SPI, UART, GPIO, ADC, PWM, and I2S."
 
+[devices.solar_synth]
+display = "LCDWIKI MSP3520 with a 480×320 landscape ILI9488, PWM backlight, and XPT2046 resistive touch on shared SPI."
+keyboard = "Two quadrature encoders for vertical and horizontal navigation. The push buttons send Enter and Tab."
+sound = "PCM5102 stereo I2S line output."
+storage = "Internal flash."
+connectivity = "MIDI IN and OUT via UART1, Wi-Fi, BLE, native USB CDC, and UART0."
+notes = "Based on the ESP32-S3-DevKitC-1-N16R8 with external display, touch, DAC, rotary encoders, and MIDI interface circuitry."
+
+[devices.qemu_esp32s3]
+display = "Headless; no virtual display."
+keyboard = "Serial-terminal input through UART0."
+sound = "Virtual audio0 playback through the host output, a WAV file, or a silent backend; no microphone."
+storage = "Virtual internal flash and a shared host directory mounted at /host; no SD card."
+connectivity = "UART0 host pseudo-terminal on Linux and macOS, or console input/output on native Windows; no networking or BLE."
+notes = "Run `pio run -e qemu_esp32s3 -t qemu`. Host storage and audio default on for Linux and macOS; native Windows requires WSL or an emulator built with the SolarOS extensions for these features. GPIO and peripheral-bus capabilities do not provide emulated external hardware."
+
+[devices.qemu_esp32s3_rgb]
+display = "480×320 RGB565 color display0; 960×640 desktop window at the default 2× zoom."
+keyboard = "Native HID keyboard, single-contact touch, or relative mouse input from the QEMU window; separate UART0 console."
+sound = "Virtual audio0 playback through the host output, a WAV file, or a silent backend; no microphone."
+storage = "Virtual internal flash and a shared host directory mounted at /host; no SD card."
+connectivity = "Host networking through virtual Ethernet eth0, reported as Wi-Fi; UART0 console; no Wi-Fi radio or BLE."
+notes = "Run `pio run -e qemu_esp32s3_rgb -t qemu`. The extended emulator builds on Linux and macOS; use WSL or a supplied extended emulator on Windows. GPIO and peripheral-bus capabilities do not provide emulated external hardware."
+
+[devices.qemu_esp32s3_mono]
+display = "300×400 monochrome 1bpp display0; 600×800 desktop window at the default 2× zoom."
+keyboard = "Native HID keyboard, single-contact touch, or relative mouse input from the QEMU window; separate UART0 console."
+sound = "Virtual audio0 playback through the host output, a WAV file, or a silent backend; no microphone."
+storage = "Virtual internal flash and a shared host directory mounted at /host; no SD card."
+connectivity = "Host networking through virtual Ethernet eth0, reported as Wi-Fi; UART0 console; no Wi-Fi radio or BLE."
+notes = "Run `pio run -e qemu_esp32s3_mono -t qemu`. The extended emulator builds on Linux and macOS; use WSL or a supplied extended emulator on Windows. GPIO and peripheral-bus capabilities do not provide emulated external hardware."
+
+[devices.qemu_esp32s3_mono_120x32]
+display = "120×32 monochrome 1bpp display0. The desktop window opens at 480×128 with 4× zoom."
+keyboard = "Native HID keyboard, single-contact touch or relative mouse input, and a separate UART0 console."
+sound = "Virtual audio0 playback through the host output, a WAV file, or a silent backend."
+storage = "Virtual internal flash and a shared host directory mounted at /host."
+connectivity = "Host networking through virtual Ethernet eth0, reported as Wi-Fi. UART0 console."
+notes = "Temporary small-display test target. Run `pio run -e qemu_esp32s3_mono_120x32 -t qemu`."
+
 [devices.goouuu_esp32_s3cam]
 display = "Headless; no primary display."
 keyboard = "BOOT/KEY button; no built-in keyboard."
 sound = "No built-in audio."
 storage = "microSD over one-bit SDMMC."
 connectivity = "Wi-Fi, BLE, native USB CDC, and CH340 USB-to-UART console."
-sensors = "Fixed DVP/SCCB camera wiring; OV2640 probing and QVGA/VGA JPEG capture. `cam-webd` provides single-client MJPEG streaming and JPEG snapshots with optional authentication."
+sensors = "Fixed DVP/SCCB camera wiring with OV2640 and OV5640 detection. Use `camera resolutions` to check the available formats and sizes. `cam-webd` provides single-client MJPEG streaming and JPEG snapshots with optional authentication."
 expansion = "One onboard WS2812 RGB LED; board-owned camera pins remain reserved."
+
+[devices.waveshare_esp32_s3_cam]
+display = "Headless firmware for revision 1.1. The optional SPI/QSPI LCD connector requires a panel profile."
+keyboard = "GPIO0 BOOT/KEY button."
+sound = "ES7210 dual-microphone capture and ES8311 output to a speaker connected to the onboard amplifier."
+storage = "16 MB flash, 8 MB PSRAM, and microSD over one-bit SDMMC."
+connectivity = "Wi-Fi, BLE, native USB serial, and shared I2C on J6. J11 signals are reserved for SDMMC."
+sensors = "DVP camera with OV5640 and OV3660 hardware JPEG, or GC2145 and GC0308 software JPEG up to VGA. All four sensors support uncompressed RGB565 capture up to VGA."
+notes = "Build with `pio run -e waveshare_esp32_s3_cam`. The board expander initializes SD DAT3, battery enable, and the USER LED. Battery voltage and charge telemetry are unavailable."
 
 [devices.esp32_devkitc_v4_wrover]
 display = "Headless; graphics are available through attachable display targets."
@@ -199,10 +270,10 @@ notes = "GNSS and NFC power start disabled; enable them with `gnss power on` and
 
 [devices.thinknode_m9]
 display = "320×240 ST7789 LCD with brightness control."
-keyboard = "Built-in 37-key STC8H QWERTY keypad with backlight and a compose layer."
+keyboard = "Backlit 37-key STC8H QWERTY keypad. At an empty display prompt, Home, Messages, Maps and Pin open Launcher, Chat, Help and Contacts. The Message key arms editing shortcuts and extra characters."
 sound = "Passive PWM buzzer."
 storage = "microSD over SPI."
-connectivity = "Wi-Fi, BLE, and CH340K USB-to-UART console. The onboard LR1110 LoRa radio has no SolarOS driver yet; its pins are reserved."
+connectivity = "Wi-Fi, BLE, CH340K USB-to-UART console, and LR1110 LoRa through the lr11xx driver as radio0; the default radio profile uses 915 MHz and a 3.3 V TCXO."
 power = "Battery voltage monitoring through ADC."
 sensors = "PCF8563 RTC; ATGM336H or BM72A GNSS over NMEA."
 expansion = "I2C, SPI, UART, GPIO, ADC, and PWM."
@@ -231,12 +302,12 @@ expansion = "GPIO, ADC, PWM, SPI, and I2S on available pins with CAM off; GPIO15
 notes = "Set DIP switches to CAM OFF, HUB ON, 4G OFF, USB OFF. The modem UART belongs exclusively to PPP while connected; disconnect PPP before AT or GNSS use."
 
 [devices.waveshare_esp32_s3_sim7670g_4g_epaper]
-display = "Fixed external 400×300 SSD1683 e-paper display on SPI2."
-keyboard = "Fixed external M5Stack TAB5 I2C keyboard at address `0x6d`, with interrupt on GPIO41."
+display = "Fixed external 400×300 SSD1683 e-paper display on SPI2 with Fastwave pulse refresh by default."
+keyboard = "Fixed external M5Stack TAB5 I2C keyboard at address `0x6d`, with interrupt on GPIO14. The navigation encoder uses A on GPIO41 and B on GPIO40, with its KEY switch on GPIO39."
 sound = "No board audio configured."
 storage = "microSD over one-bit SDMMC."
 connectivity = "Wi-Fi, BLE, CH343 USB-to-UART console, and SIM7670G AT/IPv4 PPP access over UART1."
 power = "MAX17048 battery gauge; software-controlled modem VBAT rail."
 sensors = "SIM7670G GNSS. Camera support is not included."
-expansion = "GPIO40 remains available; the display occupies GPIO3/GPIO7 through GPIO12."
+expansion = "GPIO3 and GPIO7 through GPIO12 are reserved for the display. GPIO14 and GPIO39 through GPIO41 are reserved for input."
 notes = "Workbench configuration requiring the listed external display and keyboard. Set DIP switches to CAM OFF, HUB ON, 4G OFF, USB OFF. Disconnect PPP before AT or GNSS use."

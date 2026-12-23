@@ -4,7 +4,7 @@ title = "Navigation and keys"
 section = "concept"
 summary = "Learn common shortcuts and built-in controls on compact targets"
 aliases = ["shortcuts"]
-keywords = "navigation keys keyboard shortcuts controls combinations escape enter alt ctrl shift pager t-lora-pager t-deck cl-32 odroid wheel trackball"
+keywords = "navigation keys keyboard shortcuts controls combinations escape enter alt ctrl shift pager t-lora-pager thinknode m9 compose t-deck cl-32 odroid wheel trackball"
 packages_any = []
 +++
 # Navigation and keys
@@ -52,15 +52,36 @@ more controls.
 
 ## At the shell prompt
 
+The display shell and ANSI or VT100 port shells accept UTF-8 text. Left,
+Right, Backspace, and Delete operate on whole Unicode code points.
+
 | Key | Action |
 | --- | --- |
 | Enter | Run the typed command. |
 | Up / Down | Browse command history. |
-| Left / Right | Move the insertion cursor. |
+| Left / Right | Move the insertion cursor one character. |
+| Ctrl+Left / Ctrl+Right | Move by words. |
+| Home / End | Move to the beginning or end of the command. |
 | Backspace / Delete | Delete before / at the cursor. |
+| Ctrl+V | Paste from the SolarOS clipboard. Line breaks and tabs become spaces. |
 | Escape | Clear the typed command without running it. |
 | Tab | Complete a command, subcommand, or path. |
 | Tab twice | List matching completions; at an empty prompt, list commands. |
+
+## In application text fields
+
+Shared text fields, including WebRadio channel details, RTSP stream details and
+Recorder filenames, use the same editing keys in terminal and graphical views.
+Fields accept UTF-8 text and keep the insertion cursor visible while scrolling.
+
+| Key | Action |
+| --- | --- |
+| Left / Right | Move one character. |
+| Ctrl+Left / Ctrl+Right | Move one word. |
+| Home / End | Move to the beginning or end. |
+| Backspace / Delete | Delete before / at the cursor. |
+| Enter | Confirm the field or continue to the next field. |
+| Escape | Cancel the dialog. |
 
 ## LilyGO T-LoRa-Pager (T-Pager)
 
@@ -84,6 +105,39 @@ keys, horizontal launcher navigation, and the usual session-switch and
 app-close combinations. You can also launch apps by typing their command
 names. Space+Enter remains Escape rather than the universal app-close key.
 
+### Optional navigation override
+
+The source tree includes an opt-in mapping at
+`keymaps/overrides/lilygo-pager-custom.json`. Copy it to device storage and
+load it with `input keymap keyboard0 load <path>` to move symbols to the left
+yellow key and add a Space-held navigation layer: H/J/K/L give
+Left/Down/Up/Right, Q/E give Home/End, A gives Tab, Z gives Left Alt, I/O/P
+give `(`, `)` and `|`, Backspace gives Delete, and Enter gives Escape.
+A plain Space tap still types a space. If both layer keys are held, the first
+one pressed wins. This override is not part of the shipped default;
+`input keymap keyboard0 reset` restores the standard Pager profile. See
+[source keymaps](input.keymap.md) for runtime and compiled override options.
+
+## Elecrow ThinkNode M9
+
+At an empty prompt on the built-in display, **Home** opens Launcher,
+**Messages** opens Chat, **Maps** opens Help, and **Pin** opens Contacts.
+In apps, Home closes the foreground app and Messages, Maps, and Pin act as
+F1, F2, and F3. Hold Pin for F4. Back sends Escape.
+
+Tap **Message**, then the key you want to compose. Each Ctrl shortcut takes a
+fresh press of Message.
+
+| After Message | Action |
+| --- | --- |
+| A / C / F / O / S / V / X / Y / Z | Send the corresponding Ctrl shortcut, such as Ctrl+S to save in an editor. |
+| Up / Down | Page Up / Page Down. |
+| Right | Tab. |
+| Backspace | Delete at the cursor. Hold Backspace to repeat. |
+
+See `stc8h-keyboard` in the [driver reference](expansion.reference.md#drivers-and-bindings) for
+the compose characters and other keypad mappings.
+
 ## LilyGO T-Deck Plus
 
 | Control | Action |
@@ -95,6 +149,7 @@ names. Space+Enter remains Escape rather than the universal app-close key.
 | Tap microphone-icon key (Mic) | Tab on release — complete a shell command or argument; tap twice to list matches. |
 | Shift + microphone-icon key | Ctrl — keep Mic held while pressing the other key. |
 | Sym + microphone-icon key | Type `0`. |
+| Sym + `$` (speaker icon) | Toggle audio mute. |
 | Shift + trackball arrows | Extend the text selection in the editor. |
 | Shift + Mic + trackball left / right | Move the cursor one word left / right. |
 | Alt+C | Escape — back/cancel where supported. |

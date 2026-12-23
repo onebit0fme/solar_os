@@ -1,6 +1,7 @@
 #include "tft_ili9341.h"
 
 #include <string.h>
+#include <sys/lock.h>
 
 #include "driver/gpio.h"
 #include "esp_check.h"
@@ -18,9 +19,17 @@
 #define ILI9341_RGB565_BLACK 0x0000
 #define ILI9341_RGB565_WHITE 0xffff
 #define ILI9341_DMA_LINES 4U
+#define ILI9488_COMPARE_LINES 8
+
+struct ili9488_color_cache {
+  solar_os_display_rect_t bounds;
+  uint8_t pixels[];
+};
 
 static const char *TAG = "tft_ili9341";
 static tft_ili9341_t *active_display;
+static _lock_t backlight_lock;
+static portMUX_TYPE backlight_pulse_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static uint16_t ili9341_rgb888_to_rgb565(uint32_t rgb888) {
   return (uint16_t)(((rgb888 >> 8) & 0xf800U) | ((rgb888 >> 5) & 0x07e0U) |
@@ -144,13 +153,8 @@ static uint8_t ili9341_backlight_duty(const tft_ili9341_t *display,
                                                : (uint8_t)(100U - percent);
 }
 
-/* Single-wire pulse dimmers (AW9364 and friends): EN held low = off; a
- * rising edge out of "off" lights at full brightness; each subsequent
- * low/high pulse steps the level down by one, wrapping from 1 back to full.
- * The chip has no readback, so the current step is tracked here. EN is
- * active-high by chip design; backlight_active_high is ignored in this mode.
- * Timing: pulses must be well under the chip's ~2.5 ms shutdown threshold;
- * turning off must hold EN low past it so the level counter really resets. */
+/* Single-wire pulse dimmers have no readback. Hold EN low to reset the
+ * counter, then start at full brightness and step down to the target. */
 static esp_err_t ili9341_apply_backlight_pulse(tft_ili9341_t *display,
                                                uint8_t percent) {
   const uint8_t steps = display->config.backlight_pulse_steps;
@@ -170,31 +174,29 @@ static esp_err_t ili9341_apply_backlight_pulse(tft_ili9341_t *display,
     if (target == 0) target = 1;
     if (target > steps) target = steps;
   }
-  if (target == display->backlight_level) {
-    return ESP_OK;
-  }
+  ESP_RETURN_ON_ERROR(gpio_set_level(pin, 0), TAG, "backlight reset failed");
+  /* Hold EN low past the dimmer's 2.5 ms shutdown limit, including on
+   * scheduler configurations with a coarse tick. */
+  vTaskDelay(pdMS_TO_TICKS(5) + 2U);
   if (target == 0) {
-    ESP_RETURN_ON_ERROR(gpio_set_level(pin, 0), TAG, "backlight off failed");
-    vTaskDelay(pdMS_TO_TICKS(5));
-    display->backlight_level = 0;
     return ESP_OK;
   }
-  if (display->backlight_level == 0) {
-    ESP_RETURN_ON_ERROR(gpio_set_level(pin, 1), TAG, "backlight on failed");
+
+  /* A task switch while EN is low could turn a dimming pulse into a reset. */
+  portENTER_CRITICAL(&backlight_pulse_lock);
+  esp_err_t err = gpio_set_level(pin, 1);
+  if (err == ESP_OK) {
     esp_rom_delay_us(50);
-    display->backlight_level = steps;
   }
-  const unsigned from = steps - display->backlight_level;
-  const unsigned to = steps - target;
-  const unsigned pulses = (steps + to - from) % steps;
-  for (unsigned i = 0; i < pulses; i++) {
-    gpio_set_level(pin, 0);
+  for (unsigned step = steps; step > target && err == ESP_OK; step--) {
+    err = gpio_set_level(pin, 0);
+    if (err != ESP_OK) break;
     esp_rom_delay_us(2);
-    gpio_set_level(pin, 1);
+    err = gpio_set_level(pin, 1);
     esp_rom_delay_us(2);
   }
-  display->backlight_level = target;
-  return ESP_OK;
+  portEXIT_CRITICAL(&backlight_pulse_lock);
+  return err;
 }
 
 static esp_err_t ili9341_apply_backlight(tft_ili9341_t *display,
@@ -221,9 +223,11 @@ static void ili9341_set_backlight_power(tft_ili9341_t *display, bool on) {
     return;
   }
 
+  _lock_acquire(&backlight_lock);
   display->backlight_power = on;
   const uint8_t percent = on ? display->backlight_percent : 0;
   const esp_err_t err = ili9341_apply_backlight(display, percent);
+  _lock_release(&backlight_lock);
   if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) {
     display->last_error = err;
     ESP_LOGW(TAG, "backlight set failed: %s", esp_err_to_name(err));
@@ -249,6 +253,12 @@ static esp_err_t ili9341_configure_control_pins(tft_ili9341_t *display) {
       .intr_type = GPIO_INTR_DISABLE,
   };
   ESP_RETURN_ON_ERROR(gpio_config(&io_config), TAG, "gpio config failed");
+  if (display->config.backlight_pulse_steps > 0 &&
+      gpio_valid(display->config.backlight_pin)) {
+    /* A floating EN is pulled low by the dimmer during automatic light sleep. */
+    ESP_RETURN_ON_ERROR(gpio_sleep_sel_dis(display->config.backlight_pin), TAG,
+                        "backlight sleep retention failed");
+  }
   ESP_RETURN_ON_ERROR(gpio_set_level(display->config.dc_pin, 1), TAG,
                       "dc high failed");
   if (gpio_valid(display->config.reset_pin)) {
@@ -311,9 +321,29 @@ static esp_err_t ili9341_set_window(tft_ili9341_t *display, uint16_t x0,
   return ili9341_cmd_data(display, 0x2b, row, sizeof(row));
 }
 
+/* Renderers retain RGB565; expand only the DMA band sent to an ILI9488.
+ * Work backwards so no full RGB666 framebuffer or extra staging copy is needed. */
+static void ili9488_expand_rgb565(uint8_t *data, size_t pixels) {
+  while (pixels > 0U) {
+    const size_t i = --pixels;
+    const uint16_t color = ((uint16_t)data[2U * i] << 8U) | data[2U * i + 1U];
+    const uint8_t red = (color >> 11U) & 31U;
+    const uint8_t green = (color >> 5U) & 63U;
+    const uint8_t blue = color & 31U;
+    data[3U * i] = (uint8_t)((red << 3U) | ((red >> 2U) & 4U));
+    data[3U * i + 1U] = (uint8_t)(green << 2U);
+    data[3U * i + 2U] = (uint8_t)((blue << 3U) | ((blue >> 2U) & 4U));
+  }
+}
+
+static size_t ili9341_wire_row_bytes(const tft_ili9341_t *display, size_t width) {
+  return width * (display->config.ili9488 ? 3U : 2U);
+}
+
 static void ili9341_fill_line(tft_ili9341_t *display, uint16_t rgb565,
                               size_t pixels) {
   solar_os_vector_fill_rgb565_be(display->line_buffer, rgb565, pixels);
+  if (display->config.ili9488) ili9488_expand_rgb565(display->line_buffer, pixels);
 }
 
 static esp_err_t ili9341_fill_screen(tft_ili9341_t *display, uint16_t rgb565) {
@@ -328,7 +358,7 @@ static esp_err_t ili9341_fill_screen(tft_ili9341_t *display, uint16_t rgb565) {
   ili9341_fill_line(display, rgb565, display->config.width);
   for (uint16_t row = 0; row < display->config.height; row++) {
     ESP_RETURN_ON_ERROR(ili9341_tx_bytes(display, display->line_buffer,
-                                         display->config.width * 2U),
+                                         ili9341_wire_row_bytes(display, display->config.width)),
                         TAG, "fill transmit failed");
   }
 
@@ -339,6 +369,11 @@ static void ili9341_invalidate_shadow(tft_ili9341_t *display) {
   if (display != NULL) {
     display->shadow_valid_rows = 0;
   }
+}
+
+static void ili9341_invalidate_color(tft_ili9341_t *display) {
+  display->indexed_surface_valid = false;
+  if (display->color_cache != NULL) display->color_cache->bounds.width = 0;
 }
 
 static bool ili9341_shadow_matches(tft_ili9341_t *display,
@@ -399,7 +434,7 @@ static esp_err_t ili9341_transmit_rendered_lines(
       display->line_buffer,
       display->line_buffer_alt,
   };
-  const size_t row_bytes = (size_t)width * 2U;
+  const size_t row_bytes = ili9341_wire_row_bytes(display, width);
   size_t rows_per_buffer = display->line_buffer_size / row_bytes;
   if (rows_per_buffer == 0U) {
     return ESP_ERR_INVALID_SIZE;
@@ -423,8 +458,10 @@ static esp_err_t ili9341_transmit_rendered_lines(
     if (rows > rows_per_buffer) rows = rows_per_buffer;
     for (size_t offset = 0U; offset < rows; offset++) {
       render(display, context, (uint16_t)(row + offset), width,
-             line_buffers[slot] + offset * row_bytes);
+             line_buffers[slot] + offset * (size_t)width * 2U);
     }
+    if (display->config.ili9488)
+      ili9488_expand_rgb565(line_buffers[slot], rows * width);
     transactions[slot].length = rows * row_bytes * 8U;
     /* ESP-IDF fills a zero RX length from TX length for full-duplex devices.
      * Clear that derived value before reusing a descriptor for a shorter final
@@ -448,6 +485,147 @@ static esp_err_t ili9341_transmit_rendered_lines(
     queued--;
   }
   return transmit_err;
+}
+
+static esp_err_t ili9341_present_window(
+    tft_ili9341_t *display, solar_os_display_rect_t area,
+    ili9341_line_renderer_t render, const void *context) {
+  ESP_RETURN_ON_ERROR(
+      ili9341_set_window(display, area.x, area.y, area.x + area.width - 1,
+                         area.y + area.height - 1), TAG, "window failed");
+  ESP_RETURN_ON_ERROR(ili9341_cmd(display, 0x2c), TAG, "ram write failed");
+  ESP_RETURN_ON_ERROR(gpio_set_level(display->config.dc_pin, 1), TAG,
+                      "dc data failed");
+  return ili9341_transmit_rendered_lines(display, area.width, area.height,
+                                         render, context);
+}
+
+typedef struct {
+  uint8_t *pixels;
+  size_t stride;
+} ili9488_rgb565_lines_t;
+
+static void ili9488_copy_line(tft_ili9341_t *display, const void *context,
+                              uint16_t row, uint16_t width, uint8_t *output) {
+  (void)display;
+  const ili9488_rgb565_lines_t *lines = context;
+  memcpy(output, lines->pixels + row * lines->stride, (size_t)width * 2U);
+}
+
+typedef struct {
+  ili9488_rgb565_lines_t shadow;
+  ili9341_line_renderer_t render;
+  const void *context;
+} ili9488_cached_lines_t;
+
+static void ili9488_render_and_cache(tft_ili9341_t *display,
+                                    const void *context, uint16_t row,
+                                    uint16_t width, uint8_t *output) {
+  const ili9488_cached_lines_t *lines = context;
+  lines->render(display, lines->context, row, width, output);
+  memcpy(lines->shadow.pixels + row * lines->shadow.stride, output,
+         (size_t)width * 2U);
+}
+
+static bool ili9488_cache_contains(const struct ili9488_color_cache *cache,
+                                   solar_os_display_rect_t area) {
+  const solar_os_display_rect_t bounds = cache->bounds;
+  return area.x >= bounds.x && area.y >= bounds.y &&
+         area.x + area.width <= bounds.x + bounds.width &&
+         area.y + area.height <= bounds.y + bounds.height;
+}
+
+static solar_os_display_rect_t ili9488_changed_pixels(
+    const uint8_t *band, size_t stride, const ili9488_rgb565_lines_t *shadow,
+    int x, int width, int height) {
+  int left = x + width;
+  int right = x;
+  int top = height;
+  int bottom = 0;
+  for (int row = 0; row < height; row++) {
+    const uint8_t *current = band + row * stride;
+    const uint8_t *previous = shadow->pixels + row * shadow->stride;
+    if (memcmp(current + 2 * x, previous + 2 * x, 2 * width) == 0) continue;
+
+    int start = x;
+    int end = x + width;
+    while (memcmp(current + 2 * start, previous + 2 * start, 2) == 0) start++;
+    while (memcmp(current + 2 * (end - 1), previous + 2 * (end - 1), 2) == 0) end--;
+    if (start < left) left = start;
+    if (end > right) right = end;
+    if (row < top) top = row;
+    bottom = row + 1;
+  }
+  if (bottom == 0) return (solar_os_display_rect_t){0};
+  return (solar_os_display_rect_t){left, top, right - left, bottom - top};
+}
+
+static esp_err_t ili9488_present_color_region(
+    tft_ili9341_t *display, solar_os_display_rect_t area, bool compare,
+    ili9341_line_renderer_t render, const void *context) {
+  struct ili9488_color_cache *cache = display->color_cache;
+  const size_t shadow_stride = (size_t)display->config.width * 2U;
+  ili9488_rgb565_lines_t shadow = {
+      .pixels = cache->pixels + (size_t)area.y * shadow_stride + 2 * area.x,
+      .stride = shadow_stride,
+  };
+  if (!compare) {
+    const ili9488_cached_lines_t lines = {shadow, render, context};
+    return ili9341_present_window(display, area, ili9488_render_and_cache, &lines);
+  }
+
+  uint8_t *band = cache->pixels + shadow_stride * display->config.height;
+  const size_t stride = (size_t)area.width * 2U;
+  for (int y = 0; y < area.height;) {
+    int height = area.height - y;
+    if (height > ILI9488_COMPARE_LINES) height = ILI9488_COMPARE_LINES;
+    for (int row = 0; row < height; row++) {
+      render(display, context, y + row, area.width, band + row * stride);
+    }
+
+    /* Join adjacent changed groups while keeping gaps between separate updates. */
+    solar_os_display_rect_t run = {0};
+    for (int x = 0; x < area.width;) {
+      int width = area.width - x;
+      if (width > 8) width = 8;
+      const solar_os_display_rect_t changed =
+          ili9488_changed_pixels(band, stride, &shadow, x, width, height);
+      x += width;
+      if (changed.width > 0) {
+        if (run.width == 0) {
+          run = changed;
+        } else {
+          const int bottom = run.y + run.height;
+          const int changed_bottom = changed.y + changed.height;
+          if (changed.y < run.y) run.y = changed.y;
+          run.height = (bottom > changed_bottom ? bottom : changed_bottom) - run.y;
+          run.width = changed.x + changed.width - run.x;
+        }
+        if (x < area.width) continue;
+      }
+      if (run.width > 0) {
+        const ili9488_rgb565_lines_t lines = {
+            .pixels = band + run.y * stride + 2 * run.x,
+            .stride = stride,
+        };
+        const solar_os_display_rect_t window = {
+            area.x + run.x, area.y + y + run.y, run.width, run.height,
+        };
+        ESP_RETURN_ON_ERROR(
+            ili9341_present_window(display, window, ili9488_copy_line, &lines),
+            TAG, "changed pixels transmit failed");
+        uint8_t *previous = shadow.pixels + run.y * shadow.stride + 2 * run.x;
+        for (int row = 0; row < run.height; row++) {
+          memcpy(previous + row * shadow.stride, lines.pixels + row * stride,
+                 (size_t)run.width * 2U);
+        }
+        run.width = 0;
+      }
+    }
+    shadow.pixels += height * shadow.stride;
+    y += height;
+  }
+  return ESP_OK;
 }
 
 typedef struct {
@@ -493,18 +671,15 @@ static esp_err_t ili9341_draw_tile_run(tft_ili9341_t *display,
     return ESP_OK;
   }
 
-  ESP_RETURN_ON_ERROR(
-      ili9341_set_window(display, x, y, x + width - 1, y + height - 1), TAG,
-      "tile window failed");
-  ESP_RETURN_ON_ERROR(ili9341_cmd(display, 0x2c), TAG, "tile ram write failed");
-  ESP_RETURN_ON_ERROR(gpio_set_level(display->config.dc_pin, 1), TAG,
-                      "dc data failed");
-
+  ili9341_invalidate_color(display);
   const ili9341_tile_lines_t lines = {.data = tile_data};
-  ESP_RETURN_ON_ERROR(
-      ili9341_transmit_rendered_lines(
-          display, width, height, ili9341_render_tile_line, &lines),
-      TAG, "tile transmit failed");
+  const solar_os_display_rect_t area = {x, y, width, height};
+  const esp_err_t err = ili9341_present_window(display, area,
+      ili9341_render_tile_line, &lines);
+  if (err != ESP_OK) {
+    display->shadow_valid_rows &= ~(UINT64_C(1) << y_pos);
+    return err;
+  }
 
   ili9341_shadow_update(display, tile_data, x_pos, y_pos, count);
   return ESP_OK;
@@ -516,7 +691,6 @@ static esp_err_t ili9341_draw_tile(tft_ili9341_t *display,
       tile->cnt == 0) {
     return ESP_OK;
   }
-  display->indexed_surface_valid = false;
   if (tile->x_pos >= display->tile_width ||
       tile->y_pos >= display->tile_height) {
     return ESP_OK;
@@ -670,6 +844,55 @@ static uint32_t ili9341_surface_tile_hash(
   return hash != 0U ? hash : 1U;
 }
 
+static esp_err_t ili9488_present_index8(
+    tft_ili9341_t *display, const solar_os_display_surface_t *surface,
+    uint16_t tile_columns, uint16_t tile_rows) {
+  const solar_os_display_rect_t full = {0, 0, surface->native_width,
+                                      surface->native_height};
+  struct ili9488_color_cache *cache = display->color_cache;
+  const bool compare = ili9488_cache_contains(cache, full);
+  const bool use_dirty_tiles = compare && display->indexed_surface_valid &&
+      display->indexed_surface_data == surface->data;
+  cache->bounds.width = 0;
+  display->indexed_surface_valid = false;
+  ili9341_invalidate_shadow(display);
+
+  if (!use_dirty_tiles) {
+    const ili9341_index8_lines_t lines = {.surface = surface};
+    ESP_RETURN_ON_ERROR(
+        ili9488_present_color_region(display, full, compare,
+                                     ili9341_render_index8_line, &lines),
+        TAG, "indexed surface transmit failed");
+  } else {
+    for (uint16_t tile_y = 0; tile_y < tile_rows; tile_y++) {
+      uint16_t tile_x = 0;
+      while (tile_x < tile_columns) {
+        while (tile_x < tile_columns &&
+               !ili9341_surface_tile_dirty(surface, tile_x, tile_y)) tile_x++;
+        if (tile_x == tile_columns) break;
+        const uint16_t first = tile_x;
+        while (tile_x < tile_columns &&
+               ili9341_surface_tile_dirty(surface, tile_x, tile_y)) tile_x++;
+        const int x = first * 8;
+        const int y = tile_y * 8;
+        const int right = tile_x * 8 < full.width ? tile_x * 8 : full.width;
+        const int bottom = y + 8 < full.height ? y + 8 : full.height;
+        const solar_os_display_rect_t area = {x, y, right - x, bottom - y};
+        const ili9341_index8_lines_t lines = {.surface = surface, .x = x, .y = y};
+        ESP_RETURN_ON_ERROR(
+            ili9488_present_color_region(display, area, true,
+                                         ili9341_render_index8_line, &lines),
+            TAG, "indexed region transmit failed");
+      }
+    }
+  }
+
+  cache->bounds = full;
+  display->indexed_surface_data = surface->data;
+  display->indexed_surface_valid = true;
+  return ESP_OK;
+}
+
 esp_err_t tft_ili9341_present_surface(
     tft_ili9341_t *display, const solar_os_display_surface_t *surface) {
   if (display == NULL || display->spi == NULL || surface == NULL ||
@@ -704,6 +927,9 @@ esp_err_t tft_ili9341_present_surface(
       surface->presented_hash_count <
           (size_t)surface->hash_stride * tile_rows) {
     return ESP_ERR_INVALID_SIZE;
+  }
+  if (display->color_cache != NULL) {
+    return ili9488_present_index8(display, surface, tile_columns, tile_rows);
   }
   if (!display->indexed_surface_valid ||
       display->indexed_surface_data != surface->data) {
@@ -754,22 +980,16 @@ esp_err_t tft_ili9341_present_surface(
       if (y_end >= surface->native_height) y_end = surface->native_height - 1U;
       const uint16_t width = (uint16_t)(x_end - x_start + 1U);
 
-      ESP_RETURN_ON_ERROR(
-          ili9341_set_window(display, x_start, y_start, x_end, y_end), TAG,
-          "indexed window failed");
-      ESP_RETURN_ON_ERROR(ili9341_cmd(display, 0x2c), TAG,
-                          "indexed ram write failed");
-      ESP_RETURN_ON_ERROR(gpio_set_level(display->config.dc_pin, 1), TAG,
-                          "indexed dc data failed");
+      const solar_os_display_rect_t area = {
+          x_start, y_start, width, y_end - y_start + 1U,
+      };
       const ili9341_index8_lines_t lines = {
           .surface = surface,
           .x = x_start,
           .y = y_start,
       };
       ESP_RETURN_ON_ERROR(
-          ili9341_transmit_rendered_lines(
-              display, width, (uint16_t)(y_end - y_start + 1U),
-              ili9341_render_index8_line, &lines),
+          ili9341_present_window(display, area, ili9341_render_index8_line, &lines),
           TAG, "indexed transmit failed");
       for (uint16_t updated = first_tile; updated < tile_x; updated++) {
         const size_t hash_index =
@@ -1000,23 +1220,23 @@ esp_err_t tft_ili9341_present_frame(
       (uint16_t)(present_x1 - present_x0 + 1U);
   const uint16_t present_height =
       (uint16_t)(present_y1 - present_y0 + 1U);
-  ESP_RETURN_ON_ERROR(
-      ili9341_set_window(display, present_x0, present_y0,
-                         present_x1, present_y1),
-      TAG, "frame window failed");
-  ESP_RETURN_ON_ERROR(ili9341_cmd(display, 0x2c), TAG,
-                      "frame ram write failed");
-  ESP_RETURN_ON_ERROR(gpio_set_level(display->config.dc_pin, 1), TAG,
-                      "frame dc data failed");
-  ESP_RETURN_ON_ERROR(
-      ili9341_transmit_rendered_lines(
-          display, present_width,
-          present_height,
-          ili9341_render_frame_line, &lines),
-      TAG, "frame transmit failed");
-
+  const solar_os_display_rect_t area = {
+      present_x0, present_y0, present_width, present_height,
+  };
   ili9341_invalidate_shadow(display);
   display->indexed_surface_valid = false;
+  struct ili9488_color_cache *cache = display->color_cache;
+  if (cache == NULL) {
+    return ili9341_present_window(display, area, ili9341_render_frame_line, &lines);
+  }
+  const bool compare = ili9488_cache_contains(cache, area);
+  const solar_os_display_rect_t bounds = compare ? cache->bounds : area;
+  cache->bounds.width = 0;
+  ESP_RETURN_ON_ERROR(
+      ili9488_present_color_region(display, area, compare,
+                                   ili9341_render_frame_line, &lines),
+      TAG, "frame transmit failed");
+  cache->bounds = bounds;
   return ESP_OK;
 }
 
@@ -1095,7 +1315,34 @@ static esp_err_t solar_os_gc9a01_init_registers(tft_ili9341_t *display) {
   return ESP_OK;
 }
 
+static esp_err_t solar_os_ili9488_init_registers(tft_ili9341_t *display) {
+  /* LCDWIKI MSP3520 / ILI9488 power and gamma settings. SPI pixels use
+   * RGB666 (COLMOD 0x66), irrespective of the host's RGB565 framebuffer.
+   * https://github.com/lcdwiki/LCDWIKI_spi/blob/master/LCDWIKI_SPI.cpp */
+  static const struct { uint8_t command, length, data[15]; } registers[] = {
+      {0xf7, 4, {0xa9, 0x51, 0x2c, 0x82}},
+      {0xc0, 2, {0x11, 0x09}}, {0xc1, 1, {0x41}},
+      {0xc5, 3, {0x00, 0x0a, 0x80}}, {0xb1, 2, {0xb0, 0x11}},
+      {0xb4, 1, {0x02}}, {0xb6, 2, {0x02, 0x22}},
+      {0xb7, 1, {0xc6}}, {0xbe, 2, {0x00, 0x04}}, {0xe9, 1, {0x00}},
+      {0xe0, 15, {0x00, 0x07, 0x10, 0x09, 0x17, 0x0b, 0x41, 0x89, 0x4b, 0x0a, 0x0c, 0x0e, 0x18, 0x1b, 0x0f}},
+      {0xe1, 15, {0x00, 0x17, 0x1a, 0x04, 0x0e, 0x06, 0x2f, 0x45, 0x43, 0x02, 0x0a, 0x09, 0x32, 0x36, 0x0f}},
+      {0x3a, 1, {0x66}},
+  };
+  for (size_t i = 0; i < sizeof(registers) / sizeof(registers[0]); ++i)
+    if (!ili9341_checked_cmd_data(display, registers[i].command, registers[i].data, registers[i].length))
+      return display->last_error;
+  const uint8_t madctl[] = {display->config.madctl};
+  if (!ili9341_checked_cmd_data(display, 0x36, madctl, sizeof(madctl)) ||
+      !ili9341_checked_cmd(display, display->config.invert_color ? 0x21 : 0x20) ||
+      !ili9341_checked_cmd(display, 0x11)) return display->last_error;
+  vTaskDelay(pdMS_TO_TICKS(120));
+  return ESP_OK;
+}
+
 static esp_err_t ili9341_full_init(tft_ili9341_t *display) {
+  ili9341_invalidate_shadow(display);
+  ili9341_invalidate_color(display);
   ili9341_hardware_reset(display);
 
   if (!ili9341_checked_cmd(display, 0x01)) {
@@ -1106,6 +1353,9 @@ static esp_err_t ili9341_full_init(tft_ili9341_t *display) {
   if (display->config.gc9a01) {
     ESP_RETURN_ON_ERROR(solar_os_gc9a01_init_registers(display), TAG,
                         "GC9A01 init failed");
+  } else if (display->config.ili9488) {
+    ESP_RETURN_ON_ERROR(solar_os_ili9488_init_registers(display), TAG,
+                        "ILI9488 init failed");
   } else if (display->config.st7789) {
     const uint8_t colmod[] = {0x55};
     const uint8_t madctl[] = {display->config.madctl};
@@ -1256,7 +1506,7 @@ static esp_err_t ili9341_full_init(tft_ili9341_t *display) {
     return display->last_error;
   }
   /* Some IPS panels require display inversion on for literal RGB colors. */
-  if (!display->config.gc9a01 &&
+  if (!display->config.gc9a01 && !display->config.ili9488 &&
       (display->config.st7796 || display->config.invert_color) &&
       !ili9341_checked_cmd(display, 0x21)) {
     return display->last_error;
@@ -1278,17 +1528,25 @@ static uint8_t ili9341_u8x8_byte_cb(u8x8_t *u8x8, uint8_t message,
   return 1;
 }
 
+static tft_ili9341_t *ili9341_from_u8x8(u8x8_t *u8x8) {
+  /* user_ptr belongs to the display geometry service. Recover our enclosing
+   * context from the embedded U8g2 object instead of sharing that pointer. */
+  return u8x8 == NULL ? active_display :
+      (tft_ili9341_t *)((uint8_t *)u8x8 - offsetof(u8g2_t, u8x8) -
+                        offsetof(tft_ili9341_t, u8g2));
+}
+
 static uint8_t ili9341_u8x8_display_cb(u8x8_t *u8x8, uint8_t message,
                                        uint8_t arg_int, void *arg_ptr) {
+  tft_ili9341_t *display = ili9341_from_u8x8(u8x8);
   if (message == U8X8_MSG_DISPLAY_SETUP_MEMORY) {
-    if (active_display == NULL) {
+    if (display == NULL) {
       return 0;
     }
-    u8x8_d_helper_display_setup_memory(u8x8, &active_display->display_info);
+    u8x8_d_helper_display_setup_memory(u8x8, &display->display_info);
     return 1;
   }
 
-  tft_ili9341_t *display = active_display;
   if (display == NULL) {
     return 0;
   }
@@ -1300,6 +1558,7 @@ static uint8_t ili9341_u8x8_display_cb(u8x8_t *u8x8, uint8_t message,
 
     case U8X8_MSG_DISPLAY_SET_POWER_SAVE:
       ili9341_invalidate_shadow(display);
+      ili9341_invalidate_color(display);
       if (arg_int == 0) {
         ili9341_set_backlight_power(display, true);
         return ili9341_cmd(display, 0x29) == ESP_OK ? 1 : 0;
@@ -1374,7 +1633,7 @@ esp_err_t tft_ili9341_init(tft_ili9341_t *display,
       TAG, "spi add device failed");
 
   display->line_buffer_size =
-      display->config.width * 2U * ILI9341_DMA_LINES;
+      ili9341_wire_row_bytes(display, display->config.width) * ILI9341_DMA_LINES;
   /* SPI transmits directly from this line buffer, so it must be internal DMA
    * memory. */
   display->line_buffer = heap_caps_malloc(display->line_buffer_size,
@@ -1406,6 +1665,17 @@ esp_err_t tft_ili9341_init(tft_ili9341_t *display,
   } else {
     memset(display->shadow, 0, display->shadow_size);
     ili9341_invalidate_shadow(display);
+  }
+
+  if (display->config.ili9488) {
+    const size_t bytes = sizeof(*display->color_cache) +
+        (size_t)display->config.width *
+        (display->config.height + ILI9488_COMPARE_LINES) * 2U;
+    display->color_cache = solar_os_memory_alloc(
+        bytes, SOLAR_OS_MEMORY_EXTERNAL_REQUIRED, "display.ili9488");
+    if (display->color_cache != NULL) {
+      display->color_cache->bounds = (solar_os_display_rect_t){0};
+    }
   }
 
   active_display = display;
@@ -1509,6 +1779,8 @@ void tft_ili9341_deinit(tft_ili9341_t *display) {
     display->frame_scratch = NULL;
     display->frame_scratch_size = 0U;
   }
+  solar_os_memory_free(display->color_cache);
+  display->color_cache = NULL;
 
   if (active_display == display) {
     active_display = NULL;
@@ -1544,7 +1816,9 @@ esp_err_t tft_ili9341_get_backlight(const tft_ili9341_t *display,
     return ESP_ERR_NOT_SUPPORTED;
   }
 
+  _lock_acquire(&backlight_lock);
   *percent = display->backlight_percent;
+  _lock_release(&backlight_lock);
   return ESP_OK;
 }
 
@@ -1559,9 +1833,12 @@ esp_err_t tft_ili9341_set_backlight(tft_ili9341_t *display, uint8_t percent) {
     return ESP_ERR_NOT_SUPPORTED;
   }
 
-  display->backlight_percent = percent;
-  if (display->backlight_power) {
-    return ili9341_apply_backlight(display, percent);
+  _lock_acquire(&backlight_lock);
+  const esp_err_t err = display->backlight_power ?
+      ili9341_apply_backlight(display, percent) : ESP_OK;
+  if (err == ESP_OK) {
+    display->backlight_percent = percent;
   }
-  return ESP_OK;
+  _lock_release(&backlight_lock);
+  return err;
 }

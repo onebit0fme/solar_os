@@ -5,22 +5,28 @@ ROOT := ../..
 override CFLAGS += -idirafter $(ROOT)/include
 WRITER_DIR := $(ROOT)/src/apps
 GAMEBOY_DIR := $(ROOT)/modules/gameboy/main
-TARGETS := writer_buffer_test writer_files_test file_shortcuts_test sketch_canvas_test launcher_layout_test display_layout_test gfx_icons_test text_search_test doc_layout_test shell_parse_test shell_launch_test shell_line_test shell_completion_test shell_diag_test shell_startup_policy_test scheduler_test schedule_test script_lifecycle_test app_file_types_test gameboy_support_test storage_mounts_test json_scan_test native_elf_test keys_test input_test unistroke_test graffiti_test board_caps_test hid_keyboard_report_test ble_keyboard_scan_policy_test ps2_keyboard_test ps2_mouse_test cardkb_codec_test inputronic_keyboard_test matrix_keyboard_test input_keymap_service_test cl32_keyboard_test battery_service_test battery_trend_test charger_service_test sensors_service_test midi_codec_test midi_service_test parameters_test controls_test osc_test dsp_test stream_test resources_test gpio_controller_test expansion_registry_test expansion_command_test audio_codec_test webradio_catalog_test gif_decode_stack_test nvs_backup_test agent_reference_test manual_external_metadata_test terminal_geometry_test app_exit_result_test terminal_preferences_test tui_widgets_test wireguard_crypto_test meshcore_channel_key_test meshcore_stream_codec_test meshcore_ble_protocol_test link_repeater_test time_timezone_test rtc_service_test rtc_pcf85063_test ubx_test gnss_service_test modem_service_test haptic_service_test imu_service_test bhi260ap_codec_test qmi8658_test drv2605_test bq25896_test axp2101_test max17048_test mgc3130_test sim7670_test xl9555_test m5ioe1_test m5pm1_test rtc_rx8130_test st25r3916_test nfc_service_test
+UXN_DIR := $(ROOT)/modules/uxn/main/vendor/uxn
+TARGETS := writer_buffer_test writer_files_test file_shortcuts_test sketch_canvas_test launcher_layout_test display_layout_test gfx_icons_test text_search_test doc_layout_test shell_parse_test shell_launch_test shell_line_test shell_completion_test shell_diag_test shell_startup_policy_test scheduler_test schedule_test script_lifecycle_test app_file_types_test gameboy_support_test storage_mounts_test json_scan_test native_elf_test keys_test input_test unistroke_test graffiti_test board_caps_test hid_keyboard_report_test ble_keyboard_scan_policy_test ps2_keyboard_test ps2_mouse_test cardkb_codec_test stc8h_compose_test inputronic_keyboard_test matrix_keyboard_test input_keymap_service_test cl32_keyboard_test battery_service_test battery_trend_test charger_service_test sensors_service_test midi_codec_test midi_service_test parameters_test controls_test osc_test dsp_test stream_test resources_test gpio_controller_test expansion_registry_test expansion_command_test audio_codec_test webradio_catalog_test uxn_core_test uxn_workspace_test uxn_adapter_test gif_decode_stack_test nvs_backup_test agent_reference_test manual_external_metadata_test terminal_geometry_test app_exit_result_test terminal_preferences_test tui_widgets_test wireguard_crypto_test meshcore_channel_key_test meshcore_stream_codec_test meshcore_ble_protocol_test link_repeater_test time_timezone_test rtc_service_test rtc_pcf85063_test ubx_test gnss_service_test modem_service_test haptic_service_test imu_service_test bhi260ap_codec_test qmi8658_test drv2605_test bq25896_test axp2101_test max17048_test mgc3130_test sim7670_test xl9555_test m5ioe1_test m5pm1_test rtc_rx8130_test st25r3916_test nfc_service_test
 
 MANUAL_GENERATED_DIR := generated/solar_os
 MANUAL_GENERATED_HEADER := $(MANUAL_GENERATED_DIR)/solar_os_manual_data.h
 KEYMAP_GENERATED_HEADERS := $(addprefix $(MANUAL_GENERATED_DIR)/,solar_os_tca8418_keymap_generated.h solar_os_inputronic_keymap_generated.h solar_os_pager_keymap_generated.h)
 KEYMAP_INPUTS := $(wildcard $(ROOT)/keymaps/profiles/*.json) $(ROOT)/scripts/generate_keymaps.py $(ROOT)/scripts/solaros_keymap.py $(ROOT)/scripts/solaros_keymap_build.py
+KEYBOARD_LAYOUTS_HEADER := $(MANUAL_GENERATED_DIR)/solar_os_keyboard_layouts_generated.h
+KEYBOARD_LAYOUT_INPUTS := $(wildcard $(ROOT)/keymaps/layouts/*.json) $(ROOT)/scripts/compile_keyboard_layouts.py $(ROOT)/scripts/generate_keyboard_layouts.py $(ROOT)/src/services/solar_os_keyboard_layout.h
 
 .PHONY: all test clean
 
+TARGETS += file_search_test
 TARGETS += lr11xx_test lr11xx_service_test
 TARGETS += usb_hid_input_test usb_hid_keyboard_report_test usb_hid_mouse_report_test usb_hid_joystick_report_test usb_service_test usb_service_no_cdc_test cdc_lifecycle_test
 TARGETS += usb_service_serial_test
 TARGETS += usb_service_storage_test
 TARGETS += usb_service_vbus_test
+TARGETS += usb_service_boot_off_test
 TARGETS += storage_usb_mounts_test
 TARGETS += ps2_keyboard_job_test
+TARGETS += syntax_test
 
 USB_HID_CODEC_SOURCES := $(ROOT)/src/drivers/usb_hid_report.c $(ROOT)/src/drivers/usb_hid_keyboard_report.c $(ROOT)/src/drivers/usb_hid_mouse_report.c $(ROOT)/src/drivers/usb_hid_joystick_report.c
 USB_HID_CODEC_HEADERS := $(wildcard $(ROOT)/src/drivers/usb_hid*report.h)
@@ -34,18 +40,27 @@ usb_hid_mouse_report_test: usb_hid_mouse_report_test.c $(USB_HID_CODEC_SOURCES) 
 usb_hid_joystick_report_test: usb_hid_joystick_report_test.c $(USB_HID_CODEC_SOURCES) $(USB_HID_CODEC_HEADERS) usb_joystick_fixture.h
 	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/drivers $(filter %.c,$^) -o $@
 
-cdc_lifecycle_test: cdc_lifecycle_test.c $(ROOT)/src/services/solar_os_cdc.c $(ROOT)/src/services/solar_os_port.c $(wildcard usb_stubs/freertos/*.h)
-	$(CC) $(CFLAGS) -DSOLAR_OS_BOARD_HAS_CDC=1 -include compat.h -Iusb_stubs -I. \
-		-I$(ROOT)/src/drivers -I$(ROOT)/src/services $(filter %.c,$^) -o $@
+cdc_lifecycle_test: cdc_lifecycle_test.c $(ROOT)/src/services/solar_os_cdc.c $(ROOT)/src/services/solar_os_port.c $(ROOT)/src/services/solar_os_resources.c $(ROOT)/src/services/solar_os_native_usb.c $(ROOT)/include/solar_os_native_usb_abi.h $(wildcard usb_stubs/freertos/*.h)
+	$(CC) $(CFLAGS) -DSOLAR_OS_BOARD_HAS_CDC=1 -DSOLAR_OS_BOARD_HAS_USB_HOST=1 -DSOLAR_OS_PACKAGE_SERVICE_USB_CDC=1 -DSOLAR_OS_PACKAGE_SERVICE_RESOURCES=1 -include compat.h -Iusb_stubs -I. \
+		-I$(ROOT)/src -I$(ROOT)/src/drivers -I$(ROOT)/src/services $(filter %.c,$^) -o $@
 
-usb_hid_input_test: usb_hid_input_test.c input_test.c $(ROOT)/src/services/solar_os_usb_hid_input.c $(ROOT)/src/services/solar_os_usb_hid_input.h $(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_keys.c $(USB_HID_CODEC_SOURCES) $(USB_HID_CODEC_HEADERS) usb_receiver_fixture.h usb_joystick_fixture.h usb_leonardo_fixture.h
-	$(CC) $(CFLAGS) -include compat.h -I. -I$(ROOT)/src -I$(ROOT)/src/services -I$(ROOT)/src/drivers \
+usb_hid_input_test: usb_hid_input_test.c input_test.c $(KEYBOARD_LAYOUTS_HEADER) $(ROOT)/src/services/solar_os_usb_hid_input.c $(ROOT)/src/services/solar_os_usb_hid_input.h $(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_keys.c $(USB_HID_CODEC_SOURCES) $(USB_HID_CODEC_HEADERS) usb_receiver_fixture.h usb_joystick_fixture.h usb_leonardo_fixture.h
+	$(CC) $(CFLAGS) -include compat.h -I. -I$(MANUAL_GENERATED_DIR) -I$(ROOT)/src -I$(ROOT)/src/services -I$(ROOT)/src/drivers \
 		usb_hid_input_test.c $(ROOT)/src/services/solar_os_usb_hid_input.c \
 		$(ROOT)/src/services/solar_os_input.c $(USB_HID_CODEC_SOURCES) \
 		$(ROOT)/src/services/solar_os_keys.c -o $@
 
 USB_SERVICE_BOARD_SOURCES := $(ROOT)/src/board/solar_os_board_usb.c
-USB_SERVICE_BOARD_HEADERS := $(ROOT)/src/board/solar_os_board_usb.h
+USB_SERVICE_BOARD_HEADERS := $(ROOT)/src/board/solar_os_board_usb.h $(ROOT)/src/drivers/usb_phy_port.h
+USB_SERVICE_TARGETS := usb_service_test usb_service_no_cdc_test usb_service_boot_off_test \
+    usb_service_storage_test usb_service_serial_test usb_service_vbus_test
+$(USB_SERVICE_TARGETS): CFLAGS += -DSOLAR_OS_PACKAGE_SERVICE_USB_HOST=1 -DSOLAR_OS_PACKAGE_SERVICE_USB_CDC=SOLAR_OS_BOARD_HAS_CDC
+$(USB_SERVICE_TARGETS): $(ROOT)/src/services/solar_os_native_usb.c $(ROOT)/include/solar_os_native_usb_abi.h $(ROOT)/include/solar_os_native_usb_serial_abi.h
+
+usb_service_boot_off_test: usb_service_test.c $(ROOT)/src/services/solar_os_usb.c $(ROOT)/src/services/solar_os_resources.c $(USB_SERVICE_BOARD_SOURCES) $(USB_SERVICE_BOARD_HEADERS) $(wildcard usb_stubs/driver/*.h)
+	$(CC) $(CFLAGS) -DCONFIG_PM_ENABLE=1 -DSOLAR_OS_BOARD_HAS_CDC=1 -DSOLAR_OS_BOARD_USB_DEFAULT_OFF=1 \
+		-include compat.h -Iusb_stubs -I. -I$(ROOT)/src/drivers -I$(ROOT)/src/services \
+		-I$(ROOT)/src/board $(filter %.c,$^) -o $@
 
 usb_service_test: usb_service_test.c $(ROOT)/src/services/solar_os_usb.c $(ROOT)/src/services/solar_os_resources.c $(ROOT)/src/drivers/usb_host_port.h $(USB_HID_CODEC_HEADERS) $(wildcard usb_stubs/*.h usb_stubs/freertos/*.h) $(USB_SERVICE_BOARD_SOURCES) $(USB_SERVICE_BOARD_HEADERS)
 	$(CC) $(CFLAGS) -DCONFIG_PM_ENABLE=1 -DSOLAR_OS_BOARD_HAS_CDC=1 -include compat.h -Iusb_stubs -I. \
@@ -70,7 +85,7 @@ usb_service_vbus_test: usb_service_test.c $(ROOT)/src/services/solar_os_usb.c $(
 		-I$(ROOT)/src/board $(filter %.c,$^) -o $@
 
 TARGETS += can_twai_test
-TARGETS += doc_memory_test
+TARGETS += doc_memory_test doc_list_test
 TARGETS += paged_array_test
 
 paged_array_test: paged_array_test.c doc_test_support.c $(ROOT)/src/services/solar_os_paged_array.c
@@ -99,8 +114,11 @@ TARGETS += gesture_command_test
 can_twai_test: can_twai_test.c $(ROOT)/src/drivers/can_twai.c $(ROOT)/src/services/solar_os_can.c $(wildcard can_stubs/driver/*.h)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -Ican_stubs -Iepd_stubs -Iexpansion_stubs -I. -I$(ROOT)/src/drivers -I$(ROOT)/src/services $(filter %.c,$^) -o $@
 
+TARGETS += reticulum_hdlc_test lxmf_format_test lxmf_stamp_test reticulum_lora_frame_test
 TARGETS += ble_service_test ble_multi_peer_test ble_nimble_test ble_hid_test ble_lua_bindings_test ble_server_test ble_coc_test
-TARGETS += input_action_match_test gesture_completion_test touch_gesture_test
+TARGETS += input_action_match_test gesture_completion_test touch_gesture_test keyboard_layout_test
+TARGETS += input_keymap_layout_test
+TARGETS += qemu_input_test
 TARGETS += epd_ssd1685_test ssd1685_expansion_test
 TARGETS += epd_ssd1680_test ssd1680_expansion_test
 TARGETS += gc9a01_expansion_test
@@ -160,6 +178,7 @@ controller_math_test: controller_math_test.c $(ROOT)/src/services/solar_os_contr
 
 controllers_test: controllers_test.c $(ROOT)/src/services/solar_os_controllers.c $(ROOT)/src/services/solar_os_controller_math.c $(ROOT)/src/services/solar_os_controller_tuning.c $(ROOT)/src/services/solar_os_motor.c $(ROOT)/src/services/solar_os_encoder.c $(MOTION_ENDPOINT_SOURCES) $(ROOT)/src/services/solar_os_controllers.h $(ROOT)/src/services/solar_os_controller_tuning.h $(ROOT)/src/services/solar_os_controller_math.h $(ROOT)/src/services/solar_os_parameters.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -Ipwm_stubs -I. -I$(ROOT)/src -I$(ROOT)/src/services $(filter %.c,$^) -lm -o $@
+controllers_test: $(ROOT)/src/services/solar_os_native_controllers.c
 controller_tuning_test: controller_tuning_test.c $(ROOT)/src/services/solar_os_controller_tuning.c $(ROOT)/src/services/solar_os_controller_tuning.h $(ROOT)/src/services/solar_os_controller_math.c
 	$(CC) $(CFLAGS) -I$(ROOT)/src/services $(filter %.c,$^) -lm -o $@
 controller_tuning_test controllers_test robot_joint_test robot_integration_test: $(ROOT)/src/services/solar_os_controller_autotuning.inc
@@ -174,7 +193,7 @@ TARGETS += http_server_test
 TARGETS += rtspd_job_test rtspd_audio_only_test
 TARGETS += rtsp_receiver_test
 TARGETS += rtsp_client_test
-TARGETS += rtsp_auth_test
+TARGETS += rtsp_auth_test rtsp_auth_store_test
 TARGETS += gfx_mono_raster_test
 TARGETS += rgb565_raster_test
 TARGETS += indexed_raster_test
@@ -192,9 +211,12 @@ TARGETS += messaging_service_test irc_protocol_test gateway_config_test link_mes
 TARGETS += messages_app_test
 TARGETS += inbox_saved_history_test
 
-inbox_saved_history_test: inbox_saved_history_test.c $(ROOT)/src/services/solar_os_inbox.c $(ROOT)/src/services/solar_os_inbox.h
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -ffunction-sections -fdata-sections \
-		-Imessaging_stubs -I. -I$(ROOT)/src -I$(ROOT)/src/services $< -Wl,--gc-sections -o $@
+inbox_saved_history_test: inbox_saved_history_test.c $(ROOT)/src/services/solar_os_inbox.c $(ROOT)/src/services/solar_os_inbox.h \
+        $(ROOT)/src/services/solar_os_native_inbox.c $(ROOT)/include/solar_os_native_inbox_abi.h \
+        $(ROOT)/src/services/generated/native_inbox_dispatch.inc
+	$(CC) $(CFLAGS) -pthread -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_INBOX=1 -include compat.h \
+		-ffunction-sections -fdata-sections -Imessaging_stubs -I. -I$(ROOT)/src -I$(ROOT)/src/services \
+		$< $(ROOT)/src/services/solar_os_native_inbox.c -Wl,--gc-sections -o $@
 TARGETS += nmea_test nmea_gnss_test gnss_output_test
 TARGETS += sx1262_test
 TARGETS += cw2017_test
@@ -208,6 +230,7 @@ TARGETS += epd_service_test
 TARGETS += epd_scan_worker_test
 TARGETS += epd_ssd1683_test epd_ssd1683_waveform_test
 TARGETS += shell_table_test
+TARGETS += font_packs_test keyboard_layout_switch_test
 TARGETS += io_layout_test
 TARGETS += io_layout_can_test
 TARGETS += batmon_job_test
@@ -219,10 +242,20 @@ shell_table_test: shell_table_test.c $(ROOT)/src/shell/solar_os_shell_io.c $(ROO
 		-I$(ROOT)/src/shell -I$(ROOT)/components/u8g2/src/clib \
 		shell_table_test.c $(ROOT)/src/shell/solar_os_shell_io.c -Wl,--gc-sections -o $@
 
+keyboard_layout_switch_test: keyboard_layout_switch_test.c input_test.c $(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_input.h $(ROOT)/src/services/solar_os_keys.c $(KEYBOARD_LAYOUTS_HEADER) $(ROOT)/src/services/solar_os_input_route.inc
+	$(CC) $(CFLAGS) -include compat.h -I. -Igenerated/solar_os -I$(ROOT)/src -I$(ROOT)/src/services \
+		keyboard_layout_switch_test.c $(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_keys.c -o $@
+
+font_packs_test: font_packs_test.c $(ROOT)/src/services/solar_os_font_packs.c $(ROOT)/src/services/solar_os_font_packs.h $(ROOT)/src/services/solar_os_fonts.c $(ROOT)/src/services/solar_os_fonts.h $(ROOT)/src/services/solar_os_native_font_packs.c $(ROOT)/src/services/generated/native_font_packs_dispatch.inc $(ROOT)/include/solar_os_native_font_packs_abi.h $(wildcard font_pack_stubs/*.h font_pack_stubs/freertos/*.h) $(ROOT)/fonts/packs/cyrillic.sfp $(ROOT)/fonts/packs/latin-ext.sfp
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_CORE_RUNTIME=1 -include compat.h -Ifont_pack_stubs -I. \
+		-I$(ROOT)/src -I$(ROOT)/src/services -I$(ROOT)/components/u8g2/src/clib \
+		-DPACK_DIR='"$(ROOT)/fonts/packs"' \
+		$(filter %.c,$^) -o $@
+
 io_layout_can_test: override CFLAGS += -DSOLAR_OS_PACKAGE_CAN_TWAI=1
 io_layout_test io_layout_can_test: io_layout_test.c $(ROOT)/src/apps/solar_os_io.c $(ROOT)/src/services/solar_os_tui_widgets.c $(ROOT)/src/shell/solar_os_shell_expansion_command.c
 	$(CC) $(CFLAGS) -Wno-unused-variable -Wno-format-truncation \
-		-D_GNU_SOURCE -DSPI2_HOST=1 -DSPI3_HOST=2 \
+		-D_GNU_SOURCE -DSPI2_HOST=1 -DSPI3_HOST=2 -DSOLAR_OS_PACKAGE_SERVICE_EXPANSION=1 \
 		-ffunction-sections -fdata-sections -include compat.h -Iexpansion_stubs -I. \
 		-I$(ROOT)/src -I$(ROOT)/src/apps -I$(ROOT)/src/shell -I$(ROOT)/src/services \
 		-I$(ROOT)/components/u8g2/src/clib io_layout_test.c \
@@ -253,9 +286,7 @@ epd_scan_worker_test: epd_scan_worker_test.c $(ROOT)/src/drivers/epd_scan_worker
 TARGETS += lc709203f_test
 TARGETS += battery_service_default_test
 
-battery_service_default_test: battery_service_test.c $(ROOT)/src/services/solar_os_battery.c $(ROOT)/src/services/solar_os_battery.h $(ROOT)/src/services/solar_os_battery_trend.c
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -DSOLAR_OS_BOARD_DEFAULT_BATTERY_CAPACITY_MAH=3000U -include compat.h -I. -I$(ROOT)/src/services \
-		battery_service_test.c $(ROOT)/src/services/solar_os_battery.c $(ROOT)/src/services/solar_os_battery_trend.c -o $@
+battery_service_default_test: override CFLAGS += -DSOLAR_OS_BOARD_DEFAULT_BATTERY_CAPACITY_MAH=3000U
 
 lc709203f_test: lc709203f_test.c $(ROOT)/src/drivers/lc709203f.c $(ROOT)/src/drivers/lc709203f.h \
         $(ROOT)/src/services/solar_os_lc709203f.c $(ROOT)/src/services/solar_os_lc709203f.h
@@ -335,21 +366,23 @@ TARGETS += shutdown_test
 shutdown_test: shutdown_test.c $(ROOT)/src/services/solar_os_shutdown.c
 	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services $< -o $@
 
-jobs_admission_test: jobs_admission_test.c $(ROOT)/src/solar_os_jobs.c $(ROOT)/src/solar_os_scheduler.c $(ROOT)/src/services/solar_os_shutdown.c
-	$(CC) $(CFLAGS) -DSOLAR_OS_JOBS_MAX=0 -include compat.h -ffunction-sections -fdata-sections \
+jobs_admission_test: jobs_admission_test.c $(ROOT)/src/solar_os_jobs.c $(ROOT)/src/solar_os_scheduler.c $(ROOT)/src/services/solar_os_shutdown.c \
+		$(ROOT)/src/services/solar_os_native_jobs.c $(ROOT)/src/solar_os_jobs.h \
+		$(ROOT)/include/solar_os_native_jobs_abi.h $(ROOT)/src/services/generated/native_jobs_dispatch.inc
+	$(CC) $(CFLAGS) -DSOLAR_OS_JOBS_MAX=0 -DSOLAR_OS_PACKAGE_CORE_RUNTIME=1 -include compat.h -ffunction-sections -fdata-sections \
 		-Ijobs_admission_stubs -I. -I$(ROOT)/src -I$(ROOT)/src/services \
-		$(filter-out $(ROOT)/src/solar_os_jobs.c,$^) -Wl,--gc-sections -o $@
+		$(filter-out $(ROOT)/src/solar_os_jobs.c,$(filter %.c,$^)) -Wl,--gc-sections -o $@
 LUA_DIR := $(ROOT)/components/lua/lua/src
 LUA_TEST_SOURCES := $(filter-out $(LUA_DIR)/lua.c $(LUA_DIR)/luac.c \
 	$(LUA_DIR)/linit.c $(LUA_DIR)/liolib.c $(LUA_DIR)/loadlib.c $(LUA_DIR)/loslib.c, \
 	$(wildcard $(LUA_DIR)/*.c))
 
-pipeline_test: pipeline_test.c $(ROOT)/src/services/solar_os_pipeline.c $(ROOT)/src/services/solar_os_processor.c
+pipeline_test: pipeline_test.c $(ROOT)/src/services/solar_os_pipeline.c $(ROOT)/src/services/solar_os_processor.c $(ROOT)/src/services/solar_os_media_sample.c
 	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -pthread -Ipipeline_stubs -Irtsp_stubs \
 		-I. -I$(ROOT)/src -I$(ROOT)/src/services -I$(CJSON_DIR) $^ $(CJSON_DIR)/cJSON.c -lm -o $@
 
 pipeline_lua_test: pipeline_lua_test.c pipeline_test.c $(ROOT)/src/apps/solar_os_lua_pipeline.inc \
-        $(ROOT)/src/services/solar_os_pipeline.c $(ROOT)/src/services/solar_os_processor.c $(LUA_TEST_SOURCES)
+        $(ROOT)/src/services/solar_os_pipeline.c $(ROOT)/src/services/solar_os_processor.c $(ROOT)/src/services/solar_os_media_sample.c $(LUA_TEST_SOURCES)
 	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -pthread -Ipipeline_stubs -Irtsp_stubs \
 		-I. -I$(ROOT)/src -I$(ROOT)/src/services -I$(ROOT)/src/apps -I$(LUA_DIR) -I$(CJSON_DIR) \
 		$(filter-out pipeline_test.c %.inc,$^) $(CJSON_DIR)/cJSON.c -lm -o $@
@@ -376,8 +409,8 @@ sdspi_expansion_test: sdspi_expansion_test.c $(ROOT)/src/services/solar_os_sdspi
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h \
 		-Iexpansion_stubs -I. -I$(ROOT)/include -I$(ROOT)/src/services -I$(ROOT)/src/drivers sdspi_expansion_test.c -o $@
 
-gt911_test: gt911_test.c $(ROOT)/src/drivers/gt911.c $(ROOT)/src/drivers/gt911.h
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -Iepd_stubs -I. gt911_test.c -o $@
+gt911_test: gt911_test.c $(ROOT)/src/drivers/gt911.c $(ROOT)/src/drivers/gt911.h usb_stubs/esp_pm.h
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -Iepd_stubs -Iusb_stubs -I. gt911_test.c -o $@
 
 frontlight_pwm_test: frontlight_pwm_test.c $(ROOT)/src/drivers/frontlight_pwm.c $(ROOT)/src/drivers/frontlight_pwm.h
 	$(CC) $(CFLAGS) -Ix4pro_stubs -Iepd_stubs -I. frontlight_pwm_test.c -o $@
@@ -392,10 +425,14 @@ pwm_servo_test: pwm_stubs/freertos/semphr.h
 		$(ROOT)/src/services/solar_os_pwm_native.c \
 		$(ROOT)/src/services/solar_os_servo.c $(ROOT)/src/services/solar_os_resources.c $(SERVO_STREAM_SOURCES) -lm -o $@
 
-pwm_provider_test: pwm_provider_test.c $(ROOT)/src/services/solar_os_pwm.c $(ROOT)/src/services/solar_os_pwm.h $(ROOT)/src/services/solar_os_servo.c $(ROOT)/src/services/solar_os_servo.h pwm_stubs/freertos/semphr.h
+pwm_provider_test: pwm_provider_test.c $(ROOT)/src/services/solar_os_pwm.c $(ROOT)/src/services/solar_os_pwm.h \
+        $(ROOT)/src/services/solar_os_servo.c $(ROOT)/src/services/solar_os_servo.h \
+        $(ROOT)/src/services/solar_os_native_motion.c $(ROOT)/include/solar_os_native_motion_abi.h pwm_stubs/freertos/semphr.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -DESP_ERR_NOT_ALLOWED=0x10b -DSOLAR_OS_PACKAGE_DRIVER_PWM_NATIVE=0 \
+		-DSOLAR_OS_PACKAGE_SERVICE_SERVO=1 -DSOLAR_OS_PACKAGE_SERVICE_MOTOR=0 -DSOLAR_OS_PACKAGE_SERVICE_ENCODER=0 \
 		-Ipwm_stubs -I. -I$(ROOT)/src/services pwm_provider_test.c \
-		$(ROOT)/src/services/solar_os_pwm.c $(ROOT)/src/services/solar_os_servo.c $(SERVO_STREAM_SOURCES) -pthread -lm -o $@
+		$(ROOT)/src/services/solar_os_pwm.c $(ROOT)/src/services/solar_os_servo.c \
+		$(ROOT)/src/services/solar_os_native_motion.c $(SERVO_STREAM_SOURCES) -pthread -lm -o $@
 
 epd_xteink_identify_test: epd_xteink_identify_test.c $(ROOT)/src/drivers/epd_xteink_identify.c $(ROOT)/src/drivers/epd_xteink_identify.h
 	$(CC) $(CFLAGS) -Iepd_stubs -I. epd_xteink_identify_test.c -o $@
@@ -553,30 +590,63 @@ irc_protocol_test: irc_protocol_test.c $(ROOT)/src/services/solar_os_irc_protoco
 
 messages_app_test: $(ROOT)/src/apps/solar_os_messages.c $(ROOT)/src/services/solar_os_tui_widgets.c
 messages_app_test: $(ROOT)/src/shell/solar_os_shell_parse.c
-messages_app_test: override CFLAGS += -I$(ROOT)/src/apps -I$(ROOT)/src/shell
+messages_app_test: override CFLAGS += -I$(ROOT)/src/apps -I$(ROOT)/src/shell -DSOLAR_OS_PACKAGE_SERVICE_LXMF=1
 messages_app_test: private MESSAGES_WIDGETS = $(ROOT)/src/services/solar_os_tui_widgets.c
 messages_app_test: private MESSAGES_WORKER_PARSE = $(ROOT)/src/shell/solar_os_shell_parse.c
 
+messaging_service_test: override CFLAGS += -DSOLAR_OS_PACKAGE_SERVICE_MESSAGING=1 -DSOLAR_OS_PACKAGE_SERVICE_CONTACTS=1 -DSOLAR_OS_TEST_NATIVE_MESSAGE_PROVIDER=1
+messaging_service_test: private MESSAGES_NATIVE = $(ROOT)/src/services/solar_os_native_messages.c \
+        $(ROOT)/src/services/solar_os_native_contacts.c $(ROOT)/src/services/solar_os_native_message_provider.c \
+        $(ROOT)/src/services/solar_os_native_handles.c
+link_messaging_test: override CFLAGS += -DSOLAR_OS_PACKAGE_SERVICE_LINK=1 -DSOLAR_OS_PACKAGE_SERVICE_MESSAGING=1
+link_messaging_test: private MESSAGES_NATIVE = $(ROOT)/src/services/solar_os_native_link_messaging.c
+
+chat_settings_test: override CFLAGS += -DSOLAR_OS_PACKAGE_SERVICE_CREDENTIALS=1
+chat_settings_test: private MESSAGES_NATIVE = $(ROOT)/src/services/solar_os_native_messages.c
+
+gateway_config_test: override CFLAGS += -DSOLAR_OS_PACKAGE_SERVICE_GATEWAY=1
+gateway_config_test: private MESSAGES_NATIVE = $(ROOT)/src/services/solar_os_native_messages.c
+gateway_config_test: $(ROOT)/src/services/solar_os_native_messages.c $(ROOT)/include/solar_os_native_gateway_abi.h
+
+meshcore_instances_test: override CFLAGS += -DSOLAR_OS_PACKAGE_SERVICE_MESHCORE=1 -DSOLAR_OS_PACKAGE_SERVICE_MESHCORE_BLE=1
+meshcore_instances_test: private MESSAGES_NATIVE = $(ROOT)/src/services/solar_os_native_meshcore.c
+meshcore_instances_test: $(ROOT)/src/services/solar_os_native_meshcore.c $(ROOT)/include/solar_os_native_meshcore_abi.h
+
 messaging_service_test gateway_config_test link_messaging_test chat_settings_test meshcore_instances_test messages_app_test: %: %.c $(ROOT)/src/services/solar_os_contacts.c \
-        $(ROOT)/src/services/solar_os_meshcore_instances.c $(ROOT)/src/services/solar_os_meshcore_instances.h \
+        $(ROOT)/modules/meshcore/engine/solar_os_meshcore_instances.c $(ROOT)/modules/meshcore/engine/meshcore_instances.h $(ROOT)/src/services/solar_os_meshcore_instances.h \
         $(ROOT)/src/services/solar_os_saved_config.h $(ROOT)/src/services/solar_os_credentials.c \
         $(ROOT)/src/services/solar_os_link_messaging.c $(ROOT)/src/services/solar_os_link_messaging.h \
         $(ROOT)/src/services/solar_os_chat.c messaging_service_test.c \
         $(ROOT)/src/services/solar_os_messaging.c $(ROOT)/src/services/solar_os_messaging_history.inc $(ROOT)/src/services/solar_os_messaging_registry.inc $(ROOT)/src/services/solar_os_messaging_rooms.inc $(ROOT)/src/services/solar_os_messaging_types.c \
         $(ROOT)/src/services/solar_os_contacts.h $(ROOT)/src/services/solar_os_messaging.h \
         $(ROOT)/src/services/solar_os_messaging_types.h messaging_stubs/freertos/semphr.h \
+        $(ROOT)/include/solar_os_messaging_types_v1.h $(ROOT)/include/solar_os_native_messages_abi.h \
+        $(ROOT)/include/solar_os_native_contacts_abi.h \
         $(ROOT)/src/services/solar_os_storage.c $(ROOT)/src/services/solar_os_storage.h
 	$(CC) $(CFLAGS) -pthread -D_GNU_SOURCE -DpdTICKS_TO_MS\(ticks\)=\(ticks\) -include compat.h \
 		-ffunction-sections -fdata-sections \
 		-Imessaging_stubs -I. -I$(ROOT)/src -I$(ROOT)/src/services \
 		-I$(ROOT)/src/board -I$(ROOT)/src/drivers \
-		$< $(MESSAGES_WIDGETS) $(MESSAGES_WORKER_PARSE) $(ROOT)/src/services/solar_os_messaging_types.c \
+		$< $(MESSAGES_WIDGETS) $(MESSAGES_WORKER_PARSE) $(MESSAGES_NATIVE) $(ROOT)/src/services/solar_os_messaging_types.c \
 		$(ROOT)/src/services/solar_os_storage.c -Wl,--gc-sections \
 		-Wl,--wrap=solar_os_storage_is_mounted,--wrap=solar_os_storage_sd_is_mounted \
 		-Wl,--wrap=solar_os_storage_flash_is_mounted,--wrap=solar_os_storage_flash_mount_point \
 		-Wl,--wrap=solar_os_storage_sd_mount_point \
 		-Wl,--wrap=solar_os_storage_default_path,--wrap=solar_os_storage_mkdir \
 		-Wl,--wrap=solar_os_storage_remove,--wrap=solar_os_storage_get_usage,--wrap=rename -o $@
+
+messaging_service_test: $(ROOT)/src/services/solar_os_native_messages.c \
+        $(ROOT)/src/services/solar_os_native_message_provider.c $(ROOT)/src/services/solar_os_native_handles.c \
+        $(ROOT)/src/services/generated/native_message_provider_dispatch.inc \
+        $(ROOT)/src/services/generated/native_messages_dispatch.inc \
+        $(ROOT)/src/services/solar_os_native_contacts.c \
+        $(ROOT)/src/services/generated/native_contacts_dispatch.inc
+link_messaging_test: $(ROOT)/src/services/solar_os_native_link_messaging.c \
+        $(ROOT)/src/services/generated/native_link_messaging_dispatch.inc \
+        $(ROOT)/include/solar_os_native_link_messaging_abi.h
+chat_settings_test: $(ROOT)/src/services/solar_os_native_messages.c \
+        $(ROOT)/src/services/generated/native_messages_dispatch.inc \
+        $(ROOT)/include/solar_os_native_credentials_abi.h
 
 raster_image_test: raster_image_test.c $(ROOT)/src/services/solar_os_raster_image.c
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I. -I$(ROOT)/src -I$(ROOT)/src/services \
@@ -589,12 +659,31 @@ tensor_image_test: tensor_image_test.c $(ROOT)/src/services/solar_os_tensor_imag
 # Override CJSON_DIR when the SDK is installed elsewhere.
 CJSON_DIR ?= $(firstword $(wildcard $(HOME)/.platformio/packages/framework-espidf*/components/json/cJSON))
 IDF_HOST_DIR := $(patsubst %/components/json/cJSON,%,$(CJSON_DIR))
-zoo_test: zoo_test.c $(ROOT)/src/services/solar_os_zoo.c $(ROOT)/src/services/solar_os_zip.c $(ROOT)/src/services/solar_os_download.c
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_IMAGE=1 -DSOLAR_OS_VERSION=\"99.0.0\" \
+himax_model_test: himax_model_test.c zoo_test.c $(ROOT)/modules/himax/manager.c $(ROOT)/src/services/solar_os_native_data.c $(ROOT)/src/services/solar_os_native_json.c $(ROOT)/src/services/solar_os_json.c $(ROOT)/src/services/solar_os_json_scan.c
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -fsanitize=address,undefined -no-pie \
 		-include compat.h -ffunction-sections -fdata-sections -Imodel_bundle_stubs -I. \
-		-I$(ROOT)/src -I$(ROOT)/src/services -I$(CJSON_DIR) \
+		-I$(ROOT)/src -I$(ROOT)/src/services -I$(ROOT)/src/apps -I$(ROOT)/include -I$(CJSON_DIR) \
+		-isystem $(IDF_HOST_DIR)/components/esp_rom/include -isystem $(IDF_HOST_DIR)/components/esp_rom/esp32s3 \
+		$(filter-out zoo_test.c,$^) $(CJSON_DIR)/cJSON.c -Wl,--gc-sections,--wrap=rename,--wrap=fwrite -lcrypto -lz -lm -o $@
+zoo_test: zoo_test.c $(ROOT)/src/apps/solar_os_zoo.c $(ROOT)/src/services/solar_os_zip.c $(ROOT)/src/services/solar_os_download.c $(ROOT)/src/services/solar_os_json.c
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_IMAGE=1 -DSOLAR_OS_PACKAGE_SERVICE_INFERENCE=1 -DSOLAR_OS_PACKAGE_DRIVER_HIMAX_HX6538=1 -DSOLAR_OS_PACKAGE_SERVICE_PIPELINE=1 -DSOLAR_OS_VERSION=\"99.0.0\" \
+		-include compat.h -ffunction-sections -fdata-sections -Imodel_bundle_stubs -I. \
+		-I$(ROOT)/src -I$(ROOT)/src/services -I$(ROOT)/src/apps -I$(CJSON_DIR) \
 		-isystem $(IDF_HOST_DIR)/components/esp_rom/include -isystem $(IDF_HOST_DIR)/components/esp_rom/esp32s3 \
 		$^ $(CJSON_DIR)/cJSON.c -Wl,--gc-sections,--wrap=rename,--wrap=fwrite -lcrypto -lz -lm -o $@
+playground_install_test: playground_install_test.c zoo_test.c $(ROOT)/src/services/solar_os_playground.c \
+        $(ROOT)/src/services/solar_os_native_components.c $(ROOT)/src/services/generated/native_components_dispatch.inc \
+        $(ROOT)/include/solar_os_native_playground_abi.h $(ROOT)/src/services/solar_os_zip.c \
+        $(ROOT)/src/services/solar_os_native_zip.c $(ROOT)/src/services/generated/native_zip_dispatch.inc \
+        $(ROOT)/src/services/solar_os_download.c $(ROOT)/src/services/solar_os_json.c
+	$(CC) $(CFLAGS) -O1 -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_APP_PYTHON=1 \
+		-DSOLAR_OS_PACKAGE_CORE_RUNTIME=1 -DSOLAR_OS_PACKAGE_SERVICE_PLAYGROUND=1 \
+		-DSOLAR_OS_PACKAGE_SERVICE_ZIP=1 \
+		-fsanitize=address,undefined -no-pie \
+		-include compat.h -ffunction-sections -fdata-sections -Imodel_bundle_stubs -I. \
+		-I$(ROOT)/src -I$(ROOT)/src/services -I$(ROOT)/src/apps -I$(CJSON_DIR) \
+		-isystem $(IDF_HOST_DIR)/components/esp_rom/include -isystem $(IDF_HOST_DIR)/components/esp_rom/esp32s3 \
+		$(filter-out zoo_test.c,$(filter %.c,$^)) $(CJSON_DIR)/cJSON.c -Wl,--gc-sections,--wrap=rename,--wrap=fwrite -lcrypto -lz -lm -o $@
 model_bundle_test: model_bundle_test.c inference_test.c $(ROOT)/src/services/solar_os_inference.c \
         $(ROOT)/src/services/solar_os_model_bundle.c $(ROOT)/src/services/solar_os_tensor_image.c
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -pthread -Imodel_bundle_stubs -Iinference_stubs -Irtsp_stubs \
@@ -604,15 +693,22 @@ model_bundle_test: model_bundle_test.c inference_test.c $(ROOT)/src/services/sol
 QUIRC_DIR := $(ROOT)/components/quirc/lib
 QUIRC_HOST_OBJECTS := $(addprefix generated/vision/,$(notdir $(patsubst %.c,%.o,$(wildcard $(QUIRC_DIR)/*.c))))
 IMLIB_DIR := $(ROOT)/components/solaros_imlib
-IMLIB_SOURCES := $(wildcard $(IMLIB_DIR)/upstream/*.c)
-IMLIB_FLAGS := -DCMSIS_MCU_H=\"cmsis_compiler.h\" -I$(IMLIB_DIR)/include -I$(IMLIB_DIR)/upstream \
+IMLIB_LAB := generated/vision/lab_table_packed.c
+IMLIB_SOURCES := $(filter-out $(IMLIB_DIR)/upstream/lab_table.c,$(wildcard $(IMLIB_DIR)/upstream/*.c)) $(IMLIB_LAB)
+IMLIB_FLAGS := -DCMSIS_MCU_H=\"cmsis_compiler.h\" -DIMLIB_SOLAROS_PACKED_LAB_LUT=1 \
+    -I$(IMLIB_DIR)/include -I$(IMLIB_DIR)/upstream \
     -ffunction-sections -fdata-sections -fno-strict-aliasing -Wno-error -Wno-sign-compare -Wno-unused-parameter
+$(IMLIB_LAB): $(IMLIB_DIR)/pack_lab_table.py $(IMLIB_DIR)/upstream/lab_table.c
+	@mkdir -p $(@D)
+	python3 $^ $@
 TARGETS += native_image_api_test native_inference_api_test native_video_api_test native_video_rtsp_api_test
 native_image_api_test native_inference_api_test native_video_api_test native_video_rtsp_api_test: native_memory_test_support.c
 native_image_api_test: native_image_api_test.c imlib_test.c vision_test.c \
         $(ROOT)/src/services/solar_os_native_media.c $(ROOT)/src/services/solar_os_imlib.c \
-        $(ROOT)/src/services/solar_os_raster_image.c $(ROOT)/src/services/solar_os_vision.c $(IMLIB_SOURCES) $(QUIRC_HOST_OBJECTS)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -pthread $(IMLIB_FLAGS) -DSOLAR_OS_PACKAGE_SERVICE_IMAGE=1 \
+        $(ROOT)/src/services/solar_os_raster_image.c $(ROOT)/src/services/solar_os_vision.c $(IMLIB_SOURCES) $(QUIRC_HOST_OBJECTS) \
+        $(ROOT)/src/services/solar_os_native_mjpeg.c $(ROOT)/src/services/solar_os_mjpeg.c \
+        $(ROOT)/src/services/solar_os_native_handles.c
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -pthread -DRTSP_STUBS_PTHREAD_CRITICAL $(IMLIB_FLAGS) -DSOLAR_OS_PACKAGE_SERVICE_IMAGE=1 \
 		-DSOLAR_OS_PACKAGE_SERVICE_IMLIB=1 -DSOLAR_OS_PACKAGE_SERVICE_VISION=1 \
 		-I$(ROOT)/src -Irtsp_stubs -I. -I$(ROOT)/src/services \
 		-I$(ROOT)/components/stb_image/include -I$(ROOT)/components/webp_decoder/include -I$(QUIRC_DIR) \
@@ -624,6 +720,8 @@ native_inference_api_test: native_inference_api_test.c inference_test.c \
 	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -pthread -DSOLAR_OS_PACKAGE_SERVICE_INFERENCE=1 \
 		-I$(ROOT)/src -Irtsp_stubs -I. -I$(ROOT)/src/services $(filter-out inference_test.c,$^) -lm -o $@
 
+native_video_rtsp_api_test: $(ROOT)/src/services/solar_os_rtsp_receiver.c $(ROOT)/src/services/solar_os_rtsp.c \
+        $(ROOT)/src/services/solar_os_rtp.c $(ROOT)/src/services/solar_os_media.c
 native_video_api_test native_video_rtsp_api_test: native_video_api_test.c script_media_test.c \
         $(ROOT)/src/services/solar_os_native_media.c $(ROOT)/src/services/solar_os_script_media.c \
         $(ROOT)/src/services/solar_os_stream.c $(ROOT)/src/services/solar_os_camera.c $(ROOT)/src/services/solar_os_camera_stream.c
@@ -680,12 +778,20 @@ rgb565_raster_test: rgb565_raster_test.c $(ROOT)/src/services/solar_os_rgb565.h 
 gfx_mono_raster_test: gfx_mono_raster_test.c $(ROOT)/src/services/solar_os_gfx_mono_raster.h $(ROOT)/src/services/solar_os_display_surface.h
 	$(CC) $(CFLAGS) -I$(ROOT)/src/services $< -o $@
 
-RTSP_CLIENT_TEST_SOURCES := rtsp_client_test.c $(ROOT)/src/services/solar_os_rtsp_receiver.c $(ROOT)/src/services/solar_os_rtsp.c $(ROOT)/src/services/solar_os_rtp.c $(ROOT)/src/services/solar_os_rtp_jpeg.c $(ROOT)/src/services/solar_os_media.c $(ROOT)/src/services/solar_os_audio_pcm.c $(ROOT)/src/services/solar_os_rtsp_auth.c
-rtsp_client_test: $(RTSP_CLIENT_TEST_SOURCES) $(ROOT)/src/services/solar_os_rtsp_client.c $(wildcard rtsp_stubs/*.h) $(wildcard rtsp_stubs/freertos/*.h)
-	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -pthread -Irtsp_stubs -Irtspd_stubs -I. -I$(ROOT)/src -I$(ROOT)/src/services $(RTSP_CLIENT_TEST_SOURCES) -o $@
+RTSP_CLIENT_TEST_SOURCES := rtsp_client_test.c $(ROOT)/src/services/solar_os_rtsp_receiver.c $(ROOT)/src/services/solar_os_rtsp.c $(ROOT)/src/services/solar_os_rtp.c $(ROOT)/src/services/solar_os_rtp_jpeg.c $(ROOT)/src/services/solar_os_media.c $(ROOT)/src/services/solar_os_audio_pcm.c $(ROOT)/src/services/solar_os_rtsp_auth.c \
+	$(ROOT)/src/services/solar_os_native_rtsp_client.c $(ROOT)/src/services/solar_os_native_handles.c
+rtsp_client_test: $(RTSP_CLIENT_TEST_SOURCES) $(ROOT)/src/services/solar_os_rtsp_client.c $(wildcard rtsp_stubs/*.h) $(wildcard rtsp_stubs/freertos/*.h rtsp_stubs/mbedtls/*.h)
+	$(CC) $(CFLAGS) -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -pthread -DRTSP_STUBS_PTHREAD_CRITICAL -DSOLAR_OS_PACKAGE_SERVICE_RTSP_CLIENT=1 -Irtsp_stubs -Irtspd_stubs -I. -I$(ROOT)/src -I$(ROOT)/src/services $(RTSP_CLIENT_TEST_SOURCES) -lcrypto -o $@
 
-rtsp_auth_test: rtsp_auth_test.c $(ROOT)/src/services/solar_os_rtsp_auth.c $(ROOT)/src/services/solar_os_rtsp_receiver.c $(ROOT)/src/services/solar_os_rtsp.c $(ROOT)/src/services/solar_os_rtp.c $(ROOT)/src/services/solar_os_media.c
-	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -I. -I$(ROOT)/src/services $^ -o $@
+RTSP_AUTH_TEST_SOURCES := $(ROOT)/src/services/solar_os_rtsp_auth.c $(ROOT)/src/services/solar_os_rtsp_receiver.c $(ROOT)/src/services/solar_os_rtsp.c $(ROOT)/src/services/solar_os_rtp.c $(ROOT)/src/services/solar_os_media.c
+RTSP_AUTH_TEST_HEADERS := $(wildcard rtsp_stubs/mbedtls/*.h) $(ROOT)/include/solar_os_native_rtsp_auth_abi.h
+rtsp_auth_test: rtsp_auth_test.c $(RTSP_AUTH_TEST_SOURCES) $(RTSP_AUTH_TEST_HEADERS)
+	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -Irtsp_stubs -I. -I$(ROOT)/src/services $(filter %.c,$^) -lcrypto -o $@
+
+rtsp_auth_store_test: rtsp_auth_store_test.c rtsp_auth_test.c $(RTSP_AUTH_TEST_SOURCES) $(RTSP_AUTH_TEST_HEADERS) \
+        $(ROOT)/src/services/solar_os_native_rtsp_auth.c $(ROOT)/src/services/generated/native_rtsp_auth_dispatch.inc
+	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -DESP_PLATFORM -DSOLAR_OS_PACKAGE_SERVICE_RTSP_CLIENT=1 -pthread \
+		-Inative_abi_stubs -Irtsp_stubs -I. -I$(ROOT)/src/services $(filter-out rtsp_auth_test.c,$(filter %.c,$^)) -lcrypto -o $@
 
 rtsp_receiver_test: rtsp_receiver_test.c $(ROOT)/src/services/solar_os_rtsp_receiver.c $(ROOT)/src/services/solar_os_rtsp.c $(ROOT)/src/services/solar_os_rtp.c $(ROOT)/src/services/solar_os_media.c
 	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -I. -I$(ROOT)/src/services $^ -o $@
@@ -707,7 +813,7 @@ ble_multi_peer_test: ble_multi_peer_test.c ble_test_support.c $(ROOT)/src/servic
 
 ble_nimble_test ble_hid_test ble_server_test ble_coc_test: %: %.c nimble_test_support.c ble_test_support.c \
 		$(ROOT)/src/services/solar_os_ble_nimble.c $(ROOT)/src/services/solar_os_ble_hid.c \
-		$(ROOT)/src/services/solar_os_ble_hid_report_map.c \
+		$(ROOT)/src/services/solar_os_hid_report_descriptor.c \
 		$(ROOT)/src/services/solar_os_ble_nimble_server.inc $(ROOT)/src/services/solar_os_ble_hid_hosts.inc \
 		$(ROOT)/src/services/solar_os_ble_nimble_coc.inc \
 		$(ROOT)/src/services/solar_os_ble_hid_name.inc \
@@ -717,7 +823,7 @@ ble_nimble_test ble_hid_test ble_server_test ble_coc_test: %: %.c nimble_test_su
 		$(wildcard nimble_stubs/*.h)
 	$(CC) $(CFLAGS) -Wno-unused-parameter -D_POSIX_C_SOURCE=200809L -pthread -include compat.h \
 		-Inimble_stubs -Ible_stubs -I. -I$(ROOT)/src/services \
-		$< nimble_test_support.c ble_test_support.c $(ROOT)/src/services/solar_os_ble_hid_report_map.c -o $@
+		$< nimble_test_support.c ble_test_support.c $(ROOT)/src/services/solar_os_hid_report_descriptor.c -o $@
 
 
 espdl_workers_test espdl_workers_single_test: espdl_workers_test.cpp $(ROOT)/scripts/espdl/worker_runtime.inc
@@ -774,11 +880,23 @@ media_lua_bindings_test: media_lua_bindings_test.c $(SCRIPT_MEDIA_TEST_SOURCES) 
 
 ble_lua_bindings_test: ble_lua_bindings_test.c ble_service_test.c ble_test_support.c \
 		$(WRITER_DIR)/solar_os_lua_ble.inc $(ROOT)/src/services/solar_os_ble.c \
+		$(ROOT)/src/services/solar_os_native_ble.c $(ROOT)/src/services/solar_os_native_ble_keyboard.c \
+		$(ROOT)/src/services/solar_os_native_ble_stream.c $(ROOT)/src/services/solar_os_ble_stream.c \
+		$(ROOT)/src/services/solar_os_native_tcp_stream.c $(ROOT)/src/services/solar_os_tcp_stream.c \
+		$(ROOT)/src/services/solar_os_port.c $(ROOT)/src/services/solar_os_stream.c \
+		$(WRITER_DIR)/solar_os_lua_ble_stream.inc \
+		$(WRITER_DIR)/solar_os_lua_tcp_stream.inc ../test_tcp_stream.py \
+		script_ble_abi_fixture.h ble_keyboard_abi_backend.h \
 		$(ROOT)/src/services/solar_os_ble.h $(ROOT)/src/services/solar_os_ble_backend.h \
 		ble_stubs/freertos/semphr.h ble_stubs/freertos/task.h $(LUA_TEST_SOURCES)
-	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -pthread -include compat.h \
-		-Ible_stubs -I. -I$(ROOT)/src/services -I$(WRITER_DIR) -I$(LUA_DIR) \
-		ble_lua_bindings_test.c ble_test_support.c $(ROOT)/src/services/solar_os_ble.c \
+	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.. python3 -c 'from pathlib import Path; from test_tcp_stream import tcp_headers; tcp_headers(Path("generated/tcp_abi"), with_semaphores=False)'
+	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -DSOLAR_OS_PACKAGE_SERVICE_BLE=1 -DSOLAR_OS_PACKAGE_SERVICE_BLE_STREAM=1 -DSOLAR_OS_PACKAGE_SERVICE_TCP_STREAM=1 -pthread -include compat.h \
+		-Igenerated/tcp_abi -Ible_stubs -I. -I$(ROOT)/src -I$(ROOT)/src/services -I$(WRITER_DIR) -I$(LUA_DIR) \
+		ble_lua_bindings_test.c ble_test_support.c $(ROOT)/src/services/solar_os_ble.c $(ROOT)/src/services/solar_os_native_ble.c \
+		$(ROOT)/src/services/solar_os_native_ble_keyboard.c \
+		$(ROOT)/src/services/solar_os_native_ble_stream.c $(ROOT)/src/services/solar_os_ble_stream.c \
+		$(ROOT)/src/services/solar_os_native_tcp_stream.c $(ROOT)/src/services/solar_os_tcp_stream.c \
+		$(ROOT)/src/services/solar_os_port.c $(ROOT)/src/services/solar_os_stream.c \
 		$(LUA_TEST_SOURCES) -lm -o $@
 
 ble_service_test: ble_service_test.c ble_test_support.c $(ROOT)/src/services/solar_os_ble.c \
@@ -791,16 +909,39 @@ writer_buffer_test: writer_buffer_test.c $(WRITER_DIR)/solar_os_writer_buffer.c 
 	$(CC) $(CFLAGS) -DSOLAR_OS_WRITER_HOST_TEST -I. -I$(WRITER_DIR) \
 		writer_buffer_test.c $(WRITER_DIR)/solar_os_writer_buffer.c -o $@
 
-doc_layout_test doc_memory_test: %: %.c doc_test_support.c doc_test_support.h $(ROOT)/src/services/solar_os_doc.c $(ROOT)/src/services/solar_os_doc.h $(ROOT)/src/services/solar_os_paged_array.c
+doc_list_test: CFLAGS += -DSOLAR_OS_PACKAGE_SERVICE_DOCUMENT=1
+doc_list_test: $(ROOT)/src/services/solar_os_native_document.c $(ROOT)/src/services/solar_os_native_document_layout.c \
+        $(ROOT)/src/services/solar_os_html.c $(ROOT)/src/services/solar_os_xml.c \
+        $(ROOT)/src/services/solar_os_native_handles.c $(ROOT)/include/solar_os_native_document_layout_abi.h
+doc_layout_test doc_memory_test doc_list_test: %: %.c doc_test_support.c doc_test_support.h $(ROOT)/src/services/solar_os_doc.c $(ROOT)/src/services/solar_os_doc.h $(ROOT)/src/services/solar_os_paged_array.c
 	$(CC) $(CFLAGS) -Wno-unused-function -Wno-unused-variable \
 		-D_GNU_SOURCE -ffunction-sections -fdata-sections -include compat.h \
-		-I. -I$(ROOT)/src -I$(ROOT)/src/services \
-		$@.c doc_test_support.c $(ROOT)/src/services/solar_os_doc.c $(ROOT)/src/services/solar_os_paged_array.c \
-		-Wl,--gc-sections -o $@
+		-I. -I$(ROOT)/src -I$(ROOT)/src/services $(filter %.c,$^) -Wl,--gc-sections -o $@
+
+native_document_api_test: native_document_api_test.c doc_test_support.c \
+        $(ROOT)/src/services/solar_os_native_document.c $(ROOT)/src/services/solar_os_doc.c \
+        $(ROOT)/src/services/solar_os_paged_array.c $(ROOT)/src/services/solar_os_html.c \
+        $(ROOT)/src/services/solar_os_xml.c $(ROOT)/src/services/solar_os_native_handles.c \
+        $(ROOT)/include/solar_os_native_document_abi.h
+	$(CC) $(CFLAGS) -Wno-unused-function -Wno-unused-variable -DSOLAR_OS_PACKAGE_SERVICE_DOCUMENT=1 \
+		-DSOLAR_OS_PACKAGE_SERVICE_IMAGE=1 \
+		-D_GNU_SOURCE -ffunction-sections -fdata-sections -include compat.h \
+		-I. -I$(ROOT)/src -I$(ROOT)/src/services -I$(ROOT)/components/stb_image/include \
+		-I$(ROOT)/components/webp_decoder/include $(filter %.c,$^) -Wl,--gc-sections -o $@
+
+native_storage_browser_test: native_storage_browser_test.c doc_test_support.c \
+        $(ROOT)/src/services/solar_os_native_ui.c $(ROOT)/src/services/solar_os_storage_browser.c \
+        $(ROOT)/src/services/solar_os_native_handles.c $(ROOT)/include/solar_os_native_storage_browser_abi.h
+	$(CC) $(CFLAGS) -DSOLAR_OS_PACKAGE_SERVICE_STORAGE_BROWSER=1 -D_GNU_SOURCE \
+		-include compat.h -I. -I$(ROOT)/src -I$(ROOT)/src/services $(filter %.c,$^) -o $@
 
 writer_files_test: writer_files_test.c $(WRITER_DIR)/solar_os_writer_files.c $(WRITER_DIR)/solar_os_writer_files.h esp_err.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I. -I$(ROOT)/src/services -I$(WRITER_DIR) \
 		writer_files_test.c $(WRITER_DIR)/solar_os_writer_files.c -o $@
+
+file_search_test: file_search_test.c $(WRITER_DIR)/solar_os_file_search.h $(ROOT)/src/services/solar_os_text_search.c
+	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services -I$(WRITER_DIR) \
+		file_search_test.c $(ROOT)/src/services/solar_os_text_search.c -o $@
 
 file_shortcuts_test: file_shortcuts_test.c $(WRITER_DIR)/solar_os_file_shortcuts.h
 	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services -I$(WRITER_DIR) \
@@ -814,7 +955,7 @@ launcher_layout_test: launcher_layout_test.c $(WRITER_DIR)/solar_os_launcher_lay
 	$(CC) $(CFLAGS) -I$(WRITER_DIR) \
 		launcher_layout_test.c $(WRITER_DIR)/solar_os_launcher_layout.c -o $@
 
-display_layout_test: display_layout_test.c $(ROOT)/src/services/solar_os_display_layout_core.c $(ROOT)/src/services/solar_os_display_layout_core.h
+display_layout_test: display_layout_test.c $(ROOT)/src/services/solar_os_display_layout_core.c $(ROOT)/src/services/solar_os_display_layout_core.h $(ROOT)/include/solar_os_display_layout_types_v1.h
 	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
 		display_layout_test.c $(ROOT)/src/services/solar_os_display_layout_core.c -o $@
 
@@ -825,9 +966,16 @@ gfx_icons_test: gfx_icons_test.c $(ROOT)/src/services/solar_os_gfx_icons.c \
 	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services \
 		gfx_icons_test.c $(ROOT)/src/services/solar_os_gfx_icons.c -o $@
 
-text_search_test: text_search_test.c $(ROOT)/src/services/solar_os_text_search.c $(ROOT)/src/services/solar_os_text_search.h
+text_search_test: text_search_test.c $(ROOT)/src/services/solar_os_text_search.c \
+        $(ROOT)/src/services/solar_os_text_search.h $(ROOT)/src/services/solar_os_native_ui.c \
+        $(ROOT)/src/services/solar_os_text_casefold.inc $(ROOT)/include/solar_os_native_client_ui_utf8.h \
+        $(ROOT)/include/solar_os_native_text_search_abi.h
+	$(CC) $(CFLAGS) -DSOLAR_OS_PACKAGE_SERVICE_TEXT_SEARCH=1 -I. -I$(ROOT)/src/services \
+		$(filter %.c,$^) -o $@
+
+syntax_test: syntax_test.c $(ROOT)/src/services/solar_os_syntax.c $(ROOT)/src/services/solar_os_syntax.h
 	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
-		text_search_test.c $(ROOT)/src/services/solar_os_text_search.c -o $@
+		syntax_test.c $(ROOT)/src/services/solar_os_syntax.c -o $@
 
 shell_parse_test: shell_parse_test.c $(ROOT)/src/shell/solar_os_shell_parse.c $(ROOT)/src/shell/solar_os_shell_parse.h
 	$(CC) $(CFLAGS) -I$(ROOT)/src/shell \
@@ -853,7 +1001,7 @@ gesture_completion_test: gesture_completion_test.c $(ROOT)/src/shell/solar_os_sh
 shell_diag_test: shell_diag_test.c $(ROOT)/src/shell/solar_os_shell_common.c $(ROOT)/src/shell/solar_os_shell_common.h $(ROOT)/src/shell/solar_os_shell_io.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -ffunction-sections -fdata-sections \
 		-include compat.h -I. -I$(ROOT)/src -I$(ROOT)/src/services \
-		-I$(ROOT)/src/shell \
+		-I$(ROOT)/src/shell -I$(ROOT)/components/u8g2/src/clib \
 		shell_diag_test.c $(ROOT)/src/shell/solar_os_shell_common.c \
 		-Wl,--gc-sections -o $@
 
@@ -865,9 +1013,23 @@ scheduler_test: scheduler_test.c $(ROOT)/src/solar_os_scheduler.c $(ROOT)/src/so
 	$(CC) $(CFLAGS) -I. -I$(ROOT)/src \
 		scheduler_test.c $(ROOT)/src/solar_os_scheduler.c -o $@
 
-script_lifecycle_test: script_lifecycle_test.c $(ROOT)/src/services/solar_os_script_lifecycle.c $(ROOT)/src/services/solar_os_script_lifecycle.h freertos/FreeRTOS.h freertos/task.h
-	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services \
-		script_lifecycle_test.c $(ROOT)/src/services/solar_os_script_lifecycle.c -o $@
+SCRIPT_LIFECYCLE_TEST_SOURCES := script_lifecycle_test.c $(ROOT)/src/services/solar_os_script_lifecycle.c \
+        $(ROOT)/src/services/solar_os_script_runner.c $(ROOT)/src/services/solar_os_native_script_runner.c
+script_lifecycle_test: $(SCRIPT_LIFECYCLE_TEST_SOURCES) $(ROOT)/src/services/solar_os_script_lifecycle.h \
+        $(ROOT)/src/services/solar_os_script_runner.h \
+        $(ROOT)/include/solar_os_native_script_runner_abi.h $(ROOT)/src/services/generated/native_script_runner_dispatch.inc \
+        freertos/FreeRTOS.h freertos/task.h
+	$(CC) $(CFLAGS) -DconfigTICK_RATE_HZ=1000 -DSOLAR_OS_PACKAGE_SERVICE_SCRIPT_RUNNER=1 \
+		-I. -I$(ROOT)/src -I$(ROOT)/src/services -include compat.h $(SCRIPT_LIFECYCLE_TEST_SOURCES) -o $@
+
+TARGETS += native_logic_test
+NATIVE_LOGIC_TEST_SOURCES := native_logic_test.c $(ROOT)/src/services/solar_os_logic.c \
+        $(ROOT)/src/services/solar_os_native_logic.c
+native_logic_test: $(NATIVE_LOGIC_TEST_SOURCES) $(wildcard logic_stubs/*.h logic_stubs/*/*.h) \
+        $(ROOT)/include/solar_os_native_logic_abi.h $(ROOT)/src/services/generated/native_logic_dispatch.inc
+	$(CC) $(CFLAGS) -DSOLAR_OS_PACKAGE_SERVICE_LOGIC=1 -DESP_ERR_NOT_ALLOWED=0x10f \
+		-Ilogic_stubs -Igpio_controller_stubs -I. -I$(ROOT)/src/services -I$(ROOT)/src \
+		$(NATIVE_LOGIC_TEST_SOURCES) -o $@
 
 app_file_types_test: app_file_types_test.c $(ROOT)/src/apps/solar_os_app_file_types.c $(ROOT)/src/apps/solar_os_app_file_types.h
 	$(CC) $(CFLAGS) -I$(ROOT)/src/apps \
@@ -879,6 +1041,15 @@ gameboy_support_test: gameboy_support_test.c $(GAMEBOY_DIR)/solar_os_gameboy_rom
 		gameboy_support_test.c $(GAMEBOY_DIR)/solar_os_gameboy_rom.c \
 		$(GAMEBOY_DIR)/solar_os_gameboy_video.c \
 		$(GAMEBOY_DIR)/apu.c -o $@
+
+uxn_core_test: uxn_core_test.c $(UXN_DIR)/uxn_core.h $(UXN_DIR)/uxn_platform.h
+	$(CC) $(CFLAGS) -I$(UXN_DIR) uxn_core_test.c -o $@
+
+uxn_workspace_test: uxn_workspace_test.c $(ROOT)/modules/uxn/main/uxn_workspace.h
+	$(CC) $(CFLAGS) -I$(ROOT)/modules/uxn/main uxn_workspace_test.c -o $@
+
+uxn_adapter_test: uxn_adapter_test.c $(ROOT)/modules/uxn/main/main.c $(ROOT)/modules/uxn/main/uxn_workspace.h $(UXN_DIR)/uxn_core.h $(UXN_DIR)/uxn_platform.h
+	$(CC) $(CFLAGS) -I$(UXN_DIR) uxn_adapter_test.c -o $@
 
 storage_mounts_test storage_usb_mounts_test: storage_mounts_test.c $(ROOT)/src/services/solar_os_storage.c $(ROOT)/src/services/solar_os_storage.h esp_log.h ff.h solar_os_board.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -ffunction-sections -fdata-sections -include compat.h \
@@ -899,8 +1070,8 @@ keys_test: keys_test.c $(ROOT)/src/services/solar_os_keys.c $(ROOT)/src/services
 	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
 		keys_test.c $(ROOT)/src/services/solar_os_keys.c -o $@
 
-input_test touch_gesture_test input_route_test: %: %.c input_test.c $(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_input.h $(ROOT)/src/services/solar_os_input_route.h $(ROOT)/src/services/solar_os_input_route.inc $(ROOT)/src/services/solar_os_keys.c $(ROOT)/src/services/solar_os_keys.h $(ROOT)/include/solar_os_key_codes.h $(ROOT)/src/services/solar_os_memory.h esp_timer.h nvs.h freertos/FreeRTOS.h
-	$(CC) $(CFLAGS) -include compat.h -I. -I$(ROOT)/src -I$(ROOT)/src/services \
+input_test touch_gesture_test input_route_test keyboard_layout_test: %: %.c input_test.c $(KEYBOARD_LAYOUTS_HEADER) $(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_input.h $(ROOT)/src/services/solar_os_input_route.h $(ROOT)/src/services/solar_os_input_route.inc $(ROOT)/src/services/solar_os_keys.c $(ROOT)/src/services/solar_os_keys.h $(ROOT)/include/solar_os_key_codes.h $(ROOT)/src/services/solar_os_memory.h esp_timer.h nvs.h freertos/FreeRTOS.h
+	$(CC) $(CFLAGS) -include compat.h -I. -I$(MANUAL_GENERATED_DIR) -I$(ROOT)/src -I$(ROOT)/src/services \
 		$< $(ROOT)/src/services/solar_os_input.c \
 		$(ROOT)/src/services/solar_os_keys.c -o $@
 
@@ -913,14 +1084,13 @@ gesture_command_test: gesture_command_test.c $(ROOT)/src/shell/solar_os_shell_in
 		-I. -I$(ROOT)/src -I$(ROOT)/src/shell -I$(ROOT)/src/services \
 		$< $(ROOT)/src/shell/solar_os_shell_parse.c -Wl,--gc-sections -o $@
 
-unistroke_test: unistroke_test.c $(ROOT)/src/services/solar_os_unistroke.c $(ROOT)/src/services/solar_os_unistroke.h
-	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
-		unistroke_test.c $(ROOT)/src/services/solar_os_unistroke.c -lm -o $@
-
-graffiti_test: graffiti_test.c $(ROOT)/src/services/solar_os_graffiti.c $(ROOT)/src/services/solar_os_graffiti.h $(ROOT)/src/services/solar_os_unistroke.c $(ROOT)/src/services/solar_os_unistroke.h
-	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
-		graffiti_test.c $(ROOT)/src/services/solar_os_graffiti.c \
-		$(ROOT)/src/services/solar_os_unistroke.c -lm -o $@
+unistroke_test graffiti_test: CFLAGS += -DSOLAR_OS_PACKAGE_SERVICE_UNISTROKE=1
+graffiti_test: CFLAGS += -DSOLAR_OS_PACKAGE_SERVICE_GRAFFITI=1
+graffiti_test: $(ROOT)/src/services/solar_os_graffiti.c $(ROOT)/src/services/solar_os_graffiti.h
+unistroke_test graffiti_test: %: %.c $(ROOT)/src/services/solar_os_unistroke.c \
+        $(ROOT)/src/services/solar_os_unistroke.h $(ROOT)/src/services/solar_os_native_ui.c \
+        $(ROOT)/include/solar_os_native_gesture_abi.h
+	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services $(filter %.c,$^) -lm -o $@
 
 board_caps_test: board_caps_test.c $(ROOT)/src/services/solar_os_board_caps.c $(ROOT)/src/services/solar_os_board_caps.h solar_os_board.h
 	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services \
@@ -947,18 +1117,25 @@ board_caps_test: board_caps_test.c $(ROOT)/src/services/solar_os_board_caps.c $(
 		-DSOLAR_OS_BOARD_HAS_HUMIDITY=1 -DSOLAR_OS_BOARD_HAS_SIMD=1 \
 		board_caps_test.c $(ROOT)/src/services/solar_os_board_caps.c -o $@
 
-hid_keyboard_report_test: hid_keyboard_report_test.c $(ROOT)/src/services/solar_os_hid_keyboard_report.c $(ROOT)/src/services/solar_os_hid_keyboard_report.h $(ROOT)/src/services/solar_os_ble_hid_report_map.c $(ROOT)/src/services/solar_os_ble_hid_report_map.h
+hid_keyboard_report_test: hid_keyboard_report_test.c $(ROOT)/src/services/solar_os_hid_keyboard_report.c $(ROOT)/src/services/solar_os_hid_keyboard_report.h $(ROOT)/src/services/solar_os_hid_report_descriptor.c $(ROOT)/src/services/solar_os_hid_report_descriptor.h
 	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
-		hid_keyboard_report_test.c $(ROOT)/src/services/solar_os_hid_keyboard_report.c $(ROOT)/src/services/solar_os_ble_hid_report_map.c -o $@
+		hid_keyboard_report_test.c $(ROOT)/src/services/solar_os_hid_keyboard_report.c $(ROOT)/src/services/solar_os_hid_report_descriptor.c -o $@
 
 ble_keyboard_scan_policy_test: ble_keyboard_scan_policy_test.c $(ROOT)/src/services/solar_os_ble_keyboard_scan_policy.c $(ROOT)/src/services/solar_os_ble_keyboard_scan_policy.h
 	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
 		ble_keyboard_scan_policy_test.c $(ROOT)/src/services/solar_os_ble_keyboard_scan_policy.c -o $@
 
-ps2_keyboard_job_test: ps2_keyboard_job_test.c input_test.c $(ROOT)/src/jobs/solar_os_ps2_keyboard_job.c $(ROOT)/src/jobs/solar_os_ps2_keyboard_job.h $(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_input.h $(ROOT)/src/services/solar_os_input_route.inc $(ROOT)/src/services/solar_os_keys.c
-	$(CC) $(CFLAGS) -include compat.h -I. -I$(ROOT)/src -I$(ROOT)/src/jobs -I$(ROOT)/src/services \
+ps2_keyboard_job_test: ps2_keyboard_job_test.c input_test.c $(KEYBOARD_LAYOUTS_HEADER) $(ROOT)/src/jobs/solar_os_ps2_keyboard_job.c $(ROOT)/src/jobs/solar_os_ps2_keyboard_job.h $(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_input.h $(ROOT)/src/services/solar_os_input_route.inc $(ROOT)/src/services/solar_os_keys.c
+	$(CC) $(CFLAGS) -include compat.h -I. -I$(MANUAL_GENERATED_DIR) -I$(ROOT)/src -I$(ROOT)/src/jobs -I$(ROOT)/src/services \
 		ps2_keyboard_job_test.c $(ROOT)/src/jobs/solar_os_ps2_keyboard_job.c \
 		$(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_keys.c -o $@
+
+TARGETS += ps2_bus_test
+ps2_bus_test: ps2_bus_test.c $(ROOT)/src/drivers/ps2_bus.c $(ROOT)/src/drivers/ps2_bus.h \
+        $(ROOT)/include/solar_os_native_bus_abi.h $(wildcard logic_stubs/*/*.h)
+	$(CC) $(CFLAGS) -DGPIO_MODE_INPUT_OUTPUT_OD=3 -DGPIO_INTR_NEGEDGE=2 -DconfigTICK_RATE_HZ=1000 \
+		-Igpio_controller_stubs -Ilr11xx_stubs -Ilogic_stubs -I. -I$(ROOT)/src/drivers -I$(ROOT)/src/services \
+		$(filter %.c,$^) -o $@
 
 ps2_keyboard_test: ps2_keyboard_test.c $(ROOT)/src/services/solar_os_ps2_keyboard.c $(ROOT)/src/services/solar_os_ps2_keyboard.h
 	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
@@ -972,17 +1149,25 @@ cardkb_codec_test: cardkb_codec_test.c $(ROOT)/src/services/solar_os_cardkb_code
 	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
 		cardkb_codec_test.c $(ROOT)/src/services/solar_os_cardkb_codec.c -o $@
 
+stc8h_compose_test: stc8h_compose_test.c $(ROOT)/src/services/solar_os_stc8h_compose.c $(ROOT)/src/services/solar_os_stc8h_compose.h
+	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
+		stc8h_compose_test.c $(ROOT)/src/services/solar_os_stc8h_compose.c -o $@
+
 $(KEYMAP_GENERATED_HEADERS) &: $(KEYMAP_INPUTS)
 	python3 $(ROOT)/scripts/generate_keymaps.py --output-dir $(MANUAL_GENERATED_DIR)
 
+$(KEYBOARD_LAYOUTS_HEADER): $(KEYBOARD_LAYOUT_INPUTS)
+	python3 $(ROOT)/scripts/compile_keyboard_layouts.py --output $@
+
 inputronic_keyboard_test matrix_keyboard_test: $(KEYMAP_GENERATED_HEADERS)
 
-inputronic_keyboard_test: inputronic_keyboard_test.c $(wildcard $(ROOT)/src/services/solar_os_inputronic_keyboard*) $(wildcard $(ROOT)/src/services/solar_os_lilygo_pager_keyboard*) $(wildcard $(ROOT)/src/services/solar_os_tca8418*) $(wildcard $(ROOT)/src/services/solar_os_matrix_keyboard*) $(wildcard $(ROOT)/src/services/solar_os_input_keymap*) $(wildcard inputronic_stubs/*.h inputronic_stubs/freertos/*.h inputronic_stubs/driver/*.h)
+inputronic_keyboard_test: inputronic_keyboard_test.c $(wildcard $(ROOT)/src/services/solar_os_inputronic_keyboard*) $(wildcard $(ROOT)/src/services/solar_os_lilygo_pager_keyboard*) $(wildcard $(ROOT)/src/services/solar_os_tca8418*) $(wildcard $(ROOT)/src/services/solar_os_matrix_keyboard*) $(wildcard $(ROOT)/src/services/solar_os_input_keymap*) $(wildcard $(ROOT)/src/services/solar_os_backlight*) nvs.h $(wildcard inputronic_stubs/*.h inputronic_stubs/freertos/*.h inputronic_stubs/driver/*.h)
 	$(CC) $(CFLAGS) -include compat.h -I$(MANUAL_GENERATED_DIR) -Iinputronic_stubs -Iexpansion_stubs -I. -I$(ROOT)/src -I$(ROOT)/src/services -I$(CJSON_DIR) \
 		inputronic_keyboard_test.c $(ROOT)/src/services/solar_os_input_keymap.c \
 		$(ROOT)/src/services/solar_os_input_keymap_mapper.c \
 		$(ROOT)/src/services/solar_os_input_keymap_json.c $(CJSON_DIR)/cJSON.c -lm \
 		$(ROOT)/src/services/solar_os_matrix_keyboard.c \
+		$(ROOT)/src/services/solar_os_backlight.c \
 		$(ROOT)/src/services/solar_os_inputronic_keyboard_profile.c -o $@
 
 matrix_keyboard_test: matrix_keyboard_test.c keymap_memory_stub.c $(wildcard $(ROOT)/src/services/solar_os_matrix_keyboard*) $(wildcard $(ROOT)/src/services/solar_os_input_keymap*) $(wildcard $(ROOT)/src/services/solar_os_inputronic_keyboard_profile*) $(wildcard $(ROOT)/src/services/solar_os_lilygo_pager_keyboard*) $(wildcard inputronic_stubs/*.h inputronic_stubs/freertos/*.h)
@@ -999,6 +1184,18 @@ input_keymap_service_test: input_keymap_service_test.c $(wildcard $(ROOT)/src/se
 		-I$(ROOT)/src -I$(ROOT)/src/services -I$(CJSON_DIR) input_keymap_service_test.c \
 		$(ROOT)/src/services/solar_os_input_keymap.c $(ROOT)/src/services/solar_os_input_keymap_mapper.c \
 		$(ROOT)/src/services/solar_os_input_keymap_json.c $(CJSON_DIR)/cJSON.c -lm -o $@
+
+qemu_input_test: qemu_input_test.c input_test.c $(KEYBOARD_LAYOUTS_HEADER) $(ROOT)/src/services/solar_os_qemu_input_codec.c $(ROOT)/src/services/solar_os_qemu_input_codec.h $(ROOT)/include/solar_os_qemu_input_protocol.h $(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_keys.c
+	$(CC) $(CFLAGS) -include compat.h -I. -I$(MANUAL_GENERATED_DIR) -I$(ROOT)/src -I$(ROOT)/src/services \
+		qemu_input_test.c $(ROOT)/src/services/solar_os_qemu_input_codec.c \
+		$(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_keys.c -o $@
+
+input_keymap_layout_test: input_keymap_layout_test.c input_test.c $(KEYBOARD_LAYOUTS_HEADER) $(wildcard $(ROOT)/src/services/solar_os_input_keymap*) $(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_input.h $(ROOT)/src/services/solar_os_input_route.inc $(ROOT)/src/services/solar_os_keys.c $(ROOT)/src/services/solar_os_input_composition.c
+	$(CC) $(CFLAGS) -include compat.h -I. -I$(MANUAL_GENERATED_DIR) \
+		-I$(ROOT)/src -I$(ROOT)/src/services -I$(CJSON_DIR) input_keymap_layout_test.c \
+		$(ROOT)/src/services/solar_os_input.c $(ROOT)/src/services/solar_os_keys.c \
+		$(ROOT)/src/services/solar_os_input_keymap.c $(ROOT)/src/services/solar_os_input_keymap_mapper.c \
+		$(ROOT)/src/services/solar_os_input_keymap_json.c $(ROOT)/src/services/solar_os_input_composition.c $(CJSON_DIR)/cJSON.c -lm -o $@
 
 ubx_test: ubx_test.c $(ROOT)/src/drivers/ubx.c $(ROOT)/src/drivers/ubx.h
 	$(CC) $(CFLAGS) -I$(ROOT)/src/drivers \
@@ -1059,13 +1256,20 @@ camera_expansion_default_drive_test: $(CAMERA_EXPANSION_SOURCES) $(wildcard came
 		-Icamera_stubs -Iexpansion_stubs -I. -I$(ROOT)/include -I$(ROOT)/src \
 		-I$(ROOT)/src/services -I$(ROOT)/src/drivers $(CAMERA_EXPANSION_SOURCES) -o $@
 
-camera_service_test: camera_service_test.c $(ROOT)/src/services/solar_os_camera.c $(ROOT)/src/services/solar_os_camera.h
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src/services \
-		camera_service_test.c $(ROOT)/src/services/solar_os_camera.c -o $@
+camera_service_test: camera_service_test.c $(ROOT)/src/services/solar_os_camera.c $(ROOT)/src/services/solar_os_camera.h \
+		$(ROOT)/src/services/solar_os_native_camera.c $(ROOT)/src/services/solar_os_native_handles.c \
+		$(ROOT)/src/services/solar_os_native_device_providers.c $(ROOT)/src/services/solar_os_camera_stream.c \
+		$(ROOT)/src/services/solar_os_stream.c \
+		$(ROOT)/include/solar_os_native_camera_abi.h $(ROOT)/src/services/generated/native_camera_dispatch.inc
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_CAMERA=1 -include compat.h \
+		-ffunction-sections -fdata-sections -I. -I$(ROOT)/src -I$(ROOT)/src/services \
+		$(filter %.c,$^) -Wl,--gc-sections -o $@
 
-mjpeg_test: mjpeg_test.c $(ROOT)/src/services/solar_os_mjpeg.c $(ROOT)/src/services/solar_os_mjpeg.h
-	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services \
-		mjpeg_test.c $(ROOT)/src/services/solar_os_mjpeg.c -o $@
+mjpeg_test: mjpeg_test.c $(ROOT)/src/services/solar_os_mjpeg.c $(ROOT)/src/services/solar_os_mjpeg.h \
+        $(ROOT)/src/services/solar_os_native_mjpeg.c $(ROOT)/src/services/solar_os_native_handles.c \
+        $(ROOT)/include/solar_os_native_mjpeg_abi.h $(ROOT)/src/services/generated/native_mjpeg_dispatch.inc
+	$(CC) $(CFLAGS) -DSOLAR_OS_PACKAGE_SERVICE_IMAGE=1 -I. -I$(ROOT)/src -I$(ROOT)/src/services \
+		$(filter %.c,$^) -o $@
 
 media_test: media_test.c $(ROOT)/src/services/solar_os_media.c \
 		$(ROOT)/src/services/solar_os_rtp.c \
@@ -1080,10 +1284,11 @@ media_test: media_test.c $(ROOT)/src/services/solar_os_media.c \
 		$(ROOT)/src/services/solar_os_rtp_jpeg.c \
 		$(ROOT)/src/services/solar_os_rtsp.c -o $@
 
-http_server_test: http_server_test.c $(ROOT)/src/services/solar_os_http_server.c $(ROOT)/src/services/solar_os_http_server.h
+http_server_test: http_server_test.c $(ROOT)/src/services/solar_os_http_server.c $(ROOT)/src/services/solar_os_http_server.h \
+        $(ROOT)/src/services/solar_os_native_http_server.c $(ROOT)/src/services/solar_os_native_handles.c
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -pthread -include compat.h \
-		-Ihttp_server_stubs -I. -I$(ROOT)/src/services \
-		http_server_test.c $(ROOT)/src/services/solar_os_http_server.c -o $@
+		-DSOLAR_OS_PACKAGE_SERVICE_HTTP_SERVER=1 \
+		-Ihttp_server_stubs -I. -I$(ROOT)/src -I$(ROOT)/src/services $(filter %.c,$^) -o $@
 
 pca9685_test: pca9685_test.c $(ROOT)/src/drivers/pca9685.c $(ROOT)/src/drivers/pca9685.h
 	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/drivers \
@@ -1152,9 +1357,10 @@ sim7670_test: sim7670_test.c $(ROOT)/src/drivers/sim7670.c $(ROOT)/src/drivers/s
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I. -I$(ROOT)/src/drivers \
 		sim7670_test.c $(ROOT)/src/drivers/sim7670.c -o $@
 
-modem_service_test: modem_service_test.c $(ROOT)/src/services/solar_os_modem.c $(ROOT)/src/services/solar_os_modem.h
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src/services \
-		modem_service_test.c $(ROOT)/src/services/solar_os_modem.c -o $@
+modem_service_test: modem_service_test.c $(ROOT)/src/services/solar_os_modem.c $(ROOT)/src/services/solar_os_modem.h $(ROOT)/src/services/solar_os_native_device.c \
+		$(ROOT)/src/services/solar_os_native_modem_provider.c $(ROOT)/src/services/solar_os_native_handles.c
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_MODEM=1 -include compat.h -I. -I$(ROOT)/src -I$(ROOT)/src/services \
+		$(filter %.c,$^) -o $@
 
 imu_service_test: imu_service_test.c $(ROOT)/src/services/solar_os_imu.c $(ROOT)/src/services/solar_os_imu.h $(ROOT)/src/services/solar_os_stream.c motion_endpoint_clock.c
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src/services \
@@ -1213,10 +1419,11 @@ cl32_keyboard_test: cl32_keyboard_test.c $(ROOT)/src/services/solar_os_cl32_keyb
 	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services \
 		cl32_keyboard_test.c $(ROOT)/src/services/solar_os_cl32_keyboard.c -o $@
 
-battery_service_test: battery_service_test.c $(ROOT)/src/services/solar_os_battery.c $(ROOT)/src/services/solar_os_battery.h $(ROOT)/src/services/solar_os_battery_trend.c $(ROOT)/src/services/solar_os_battery_trend.h nvs.h freertos/FreeRTOS.h
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src/services \
-		battery_service_test.c $(ROOT)/src/services/solar_os_battery.c \
-		$(ROOT)/src/services/solar_os_battery_trend.c -o $@
+battery_service_test battery_service_default_test: override CFLAGS += -DSOLAR_OS_PACKAGE_SERVICE_BATTERY=1
+battery_service_test battery_service_default_test: battery_service_test.c $(ROOT)/src/services/solar_os_battery.c $(ROOT)/src/services/solar_os_battery.h $(ROOT)/src/services/solar_os_battery_trend.c $(ROOT)/src/services/solar_os_battery_trend.h nvs.h freertos/FreeRTOS.h
+battery_service_test battery_service_default_test: $(ROOT)/src/services/solar_os_native_device_providers.c $(ROOT)/src/services/solar_os_native_handles.c
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src -I$(ROOT)/src/services \
+		battery_service_test.c $(filter-out battery_service_test.c,$(filter %.c,$^)) -o $@
 
 batmon_job_test: batmon_job_test.c $(ROOT)/src/jobs/solar_os_batmon_job.c $(ROOT)/src/services/solar_os_shutdown.c
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src \
@@ -1226,20 +1433,19 @@ battery_trend_test: battery_trend_test.c $(ROOT)/src/services/solar_os_battery_t
 	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
 		battery_trend_test.c $(ROOT)/src/services/solar_os_battery_trend.c -o $@
 
-sensors_service_test: sensors_service_test.c $(ROOT)/src/services/solar_os_sensors.c $(ROOT)/src/services/solar_os_sensors.h
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src/services \
-		sensors_service_test.c $(ROOT)/src/services/solar_os_sensors.c -o $@
+sensors_service_test: sensors_service_test.c $(ROOT)/src/services/solar_os_sensors.c $(ROOT)/src/services/solar_os_sensors.h $(ROOT)/src/services/solar_os_stream.c motion_endpoint_clock.c
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src/services $(filter %.c,$^) -lm -o $@
 
 midi_codec_test: midi_codec_test.c $(ROOT)/src/services/solar_os_midi_codec.c $(ROOT)/src/services/solar_os_midi_codec.h
 	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
 		midi_codec_test.c $(ROOT)/src/services/solar_os_midi_codec.c -o $@
 
-midi_service_test: midi_service_test.c $(ROOT)/src/services/solar_os_midi.c $(ROOT)/src/services/solar_os_midi.h $(ROOT)/src/services/solar_os_midi_codec.c $(ROOT)/src/services/solar_os_stream.c $(ROOT)/src/services/solar_os_stream.h esp_err.h freertos/FreeRTOS.h freertos/semphr.h freertos/portmacro.h
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/include \
-		-I$(ROOT)/src/services \
+midi_service_test: midi_service_test.c $(ROOT)/src/services/solar_os_midi.c $(ROOT)/src/services/solar_os_midi.h $(ROOT)/src/services/solar_os_midi_codec.c $(ROOT)/src/services/solar_os_stream.c $(ROOT)/src/services/solar_os_stream.h $(ROOT)/src/services/solar_os_native_midi.c $(ROOT)/src/services/solar_os_native_handles.c $(ROOT)/include/solar_os_native_midi_abi.h esp_err.h freertos/FreeRTOS.h freertos/semphr.h freertos/portmacro.h
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_MIDI=1 -include compat.h -I. \
+		-I$(ROOT)/src -I$(ROOT)/src/services \
 		midi_service_test.c $(ROOT)/src/services/solar_os_midi.c \
-		$(ROOT)/src/services/solar_os_midi_codec.c \
-		$(ROOT)/src/services/solar_os_stream.c -o $@
+		$(ROOT)/src/services/solar_os_midi_codec.c $(ROOT)/src/services/solar_os_stream.c \
+		$(ROOT)/src/services/solar_os_native_midi.c $(ROOT)/src/services/solar_os_native_handles.c -o $@
 
 parameters_test: parameters_test.c $(ROOT)/src/services/solar_os_parameters.c $(ROOT)/src/services/solar_os_parameters.h esp_attr.h esp_err.h freertos/FreeRTOS.h freertos/semphr.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src/services \
@@ -1250,18 +1456,17 @@ controls_test: controls_test.c $(ROOT)/src/services/solar_os_controls.c $(ROOT)/
 		controls_test.c $(ROOT)/src/services/solar_os_controls.c -lm -o $@
 
 osc_test: osc_test.c $(ROOT)/src/services/solar_os_osc.c $(ROOT)/src/services/solar_os_osc.h $(ROOT)/src/services/solar_os_parameters.c $(ROOT)/src/services/solar_os_parameters.h esp_attr.h esp_err.h freertos/FreeRTOS.h freertos/semphr.h
-osc_test: $(ROOT)/src/services/solar_os_stream.c $(ROOT)/src/services/solar_os_stream.h $(ROOT)/src/services/solar_os_osc_receive.inc osc_receive_test.inc
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src/services \
-		osc_test.c $(ROOT)/src/services/solar_os_osc.c \
-		$(ROOT)/src/services/solar_os_parameters.c $(ROOT)/src/services/solar_os_stream.c -lm -o $@
+osc_test: $(ROOT)/src/services/solar_os_native_network.c $(ROOT)/src/services/solar_os_stream.c $(ROOT)/src/services/solar_os_stream.h $(ROOT)/src/services/solar_os_osc_receive.inc osc_receive_test.inc
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_OSC=1 -include compat.h \
+		-I. -I$(ROOT)/src -I$(ROOT)/src/services $(filter %.c,$^) -lm -o $@
 
 dsp_test: dsp_test.c $(ROOT)/src/services/solar_os_dsp.c $(ROOT)/src/services/solar_os_dsp.h esp_err.h
 	$(CC) $(CFLAGS) -DSOLAR_OS_DSP_HOST_TEST -I. -I$(ROOT)/src/services \
 		dsp_test.c $(ROOT)/src/services/solar_os_dsp.c -lm -o $@
 
-stream_test: stream_test.c $(ROOT)/src/services/solar_os_stream.c $(ROOT)/src/services/solar_os_stream.h esp_err.h freertos/FreeRTOS.h freertos/semphr.h freertos/portmacro.h
+stream_test: stream_test.c $(ROOT)/src/services/solar_os_stream.c $(ROOT)/src/services/solar_os_stream.h $(ROOT)/src/services/solar_os_audio_output.h $(ROOT)/src/services/solar_os_audio_pcm.c $(ROOT)/src/services/solar_os_audio_pcm.h esp_err.h freertos/FreeRTOS.h freertos/semphr.h freertos/portmacro.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src/services \
-		stream_test.c $(ROOT)/src/services/solar_os_stream.c -o $@
+		$(filter %.c,$^) -o $@
 
 resources_test: resources_test.c $(ROOT)/src/services/solar_os_resources.c $(ROOT)/src/services/solar_os_resources.h esp_attr.h esp_err.h freertos/FreeRTOS.h freertos/semphr.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src/services \
@@ -1278,19 +1483,29 @@ gpio_controller_test: gpio_controller_test.c \
 		$(ROOT)/src/drivers/gpio_port.c \
 		$(ROOT)/src/services/solar_os_resources.c -o $@
 
-expansion_registry_test: expansion_registry_test.c \
+expansion_registry_test: expansion_registry_test.c bound_driver_test.inc \
+        $(ROOT)/modules/examples/sht40-driver/main/sht40_driver.c \
+        $(ROOT)/modules/examples/sht40-driver/main/sht40_protocol.h \
+        $(ROOT)/src/services/solar_os_native_runtime.c \
+        $(ROOT)/src/services/solar_os_native_device_providers.c \
+        $(ROOT)/src/services/solar_os_native_handles.c \
+        $(ROOT)/src/services/solar_os_components.c \
+        $(ROOT)/src/services/solar_os_sensors.c \
 		$(ROOT)/src/services/solar_os_ssd1677_driver.c \
 		$(ROOT)/src/services/solar_os_expansion.c \
+		$(ROOT)/src/services/solar_os_native_expansion.c \
 		$(ROOT)/src/services/solar_os_expansion.h \
+		$(ROOT)/include/solar_os_native_expansion_abi.h \
+		$(ROOT)/include/solar_os_expansion_types_v1.h \
 		$(ROOT)/src/services/solar_os_memory.h \
-		expansion_stubs/solar_os_board.h expansion_stubs/solar_os_config.h \
+		expansion_stubs/solar_os_board.h expansion_stubs/solar_os_config.h expansion_stubs/solar_os_task.h \
 		expansion_stubs/driver/i2c_master.h \
 		expansion_stubs/driver/spi_master.h expansion_stubs/soc/soc_caps.h
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -ffunction-sections -fdata-sections \
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_EXPANSION=1 -DSOLAR_OS_PACKAGE_SERVICE_SENSORS=1 \
+		-DSOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES=1 -DSOLAR_OS_TEST_BOUND_DRIVER -ffunction-sections -fdata-sections \
 		-include compat.h -Iexpansion_stubs -I. -I$(ROOT)/include \
-		-I$(ROOT)/src -I$(ROOT)/src/services expansion_registry_test.c \
-		$(ROOT)/src/services/solar_os_expansion.c \
-		$(ROOT)/src/services/solar_os_ssd1677_driver.c -Wl,--gc-sections -o $@
+		-I$(ROOT)/src -I$(ROOT)/src/services \
+		$(filter-out %/sht40_driver.c,$(filter %.c,$^)) -Wl,--gc-sections -o $@
 
 expansion_command_test: expansion_command_test.c \
 		$(ROOT)/src/services/solar_os_gpio_matrix_driver.c \
@@ -1298,7 +1513,7 @@ expansion_command_test: expansion_command_test.c \
 		$(ROOT)/src/shell/solar_os_shell_expansion_command.c \
 		$(ROOT)/src/shell/solar_os_shell_expansion_internal.h \
 		$(ROOT)/src/services/solar_os_expansion.h
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. \
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_EXPANSION=1 -include compat.h -I. \
 		-I$(ROOT)/include -I$(ROOT)/src -I$(ROOT)/src/services \
 		-I$(ROOT)/src/shell expansion_command_test.c \
 		$(ROOT)/src/shell/solar_os_shell_expansion_command.c $(ROOT)/src/shell/solar_os_shell_parse.c -o $@
@@ -1309,9 +1524,9 @@ audio_codec_test: audio_codec_test.c $(ROOT)/src/services/solar_os_audio_codec.c
 		$(ROOT)/src/services/solar_os_audio_pcm.c \
 		$(ROOT)/components/minimp3/minimp3_impl.c -o $@
 
-webradio_catalog_test: webradio_catalog_test.c $(ROOT)/src/services/solar_os_webradio_catalog.c $(ROOT)/src/services/solar_os_webradio_catalog.h $(ROOT)/src/services/solar_os_m3u.c $(ROOT)/src/services/solar_os_m3u.h esp_attr.h esp_check.h esp_err.h nvs.h freertos/FreeRTOS.h freertos/portmacro.h
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src -I$(ROOT)/src/services \
-		webradio_catalog_test.c $(ROOT)/src/services/solar_os_webradio_catalog.c $(ROOT)/src/services/solar_os_m3u.c -o $@
+webradio_catalog_test: webradio_catalog_test.c $(ROOT)/src/apps/solar_os_webradio_catalog.c $(ROOT)/src/apps/solar_os_webradio_catalog.h $(ROOT)/src/services/solar_os_m3u.c $(ROOT)/src/services/solar_os_m3u.h esp_attr.h esp_check.h esp_err.h nvs.h freertos/FreeRTOS.h freertos/portmacro.h
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -I. -I$(ROOT)/src -I$(ROOT)/src/services -I$(ROOT)/src/apps \
+		webradio_catalog_test.c $(ROOT)/src/apps/solar_os_webradio_catalog.c $(ROOT)/src/services/solar_os_m3u.c -o $@
 
 gif_decode_stack_test: gif_decode_stack_test.c deep_animation.gif.b64 esp_heap_caps.h esp_err.h $(ROOT)/components/stb_image/stb_image_port.c $(ROOT)/components/stb_image/jpeg_fast.c $(ROOT)/components/stb_image/jpeg_simd.c $(ROOT)/components/stb_image/include/solar_os_stb_image.h $(ROOT)/components/stb_image/include/stb_image.h
 	$(CC) $(CFLAGS) -pthread -I. -I$(ROOT)/components/stb_image/include \
@@ -1332,11 +1547,11 @@ agent_reference_test: agent_reference_test.c $(MANUAL_GENERATED_HEADER) $(ROOT)/
 		agent_reference_test.c $(ROOT)/src/services/solar_os_agent_reference.c \
 		$(ROOT)/src/services/solar_os_manual.c -Wl,--gc-sections -o $@
 
-manual_external_metadata_test: manual_external_metadata_test.c $(MANUAL_GENERATED_HEADER) $(ROOT)/src/services/solar_os_manual.c $(ROOT)/src/services/solar_os_manual.h $(ROOT)/src/services/solar_os_docs.h
-	$(CC) $(CFLAGS) -Wno-comment -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_DOCS=1 \
+manual_external_metadata_test: manual_external_metadata_test.c $(MANUAL_GENERATED_HEADER) $(ROOT)/src/services/solar_os_manual.c $(ROOT)/src/services/solar_os_manual.h $(ROOT)/src/services/solar_os_docs.h $(ROOT)/src/services/solar_os_native_manual.c $(ROOT)/include/solar_os_native_manual_abi.h $(ROOT)/include/solar_os_native_docs_abi.h
+	$(CC) $(CFLAGS) -Wno-comment -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_DOCS=1 -DSOLAR_OS_PACKAGE_CORE_RUNTIME=1 \
 		-ffunction-sections -fdata-sections -I. -I$(MANUAL_GENERATED_DIR) \
 		-I$(ROOT)/src -I$(ROOT)/src/services manual_external_metadata_test.c \
-		$(ROOT)/src/services/solar_os_manual.c -Wl,--gc-sections -o $@
+		$(ROOT)/src/services/solar_os_manual.c $(ROOT)/src/services/solar_os_native_manual.c -Wl,--gc-sections -o $@
 
 terminal_geometry_test: terminal_geometry_test.c $(ROOT)/src/services/solar_os_terminal_geometry.c $(ROOT)/src/services/solar_os_terminal_geometry.h
 	$(CC) $(CFLAGS) -I. -I$(ROOT)/src -I$(ROOT)/src/services terminal_geometry_test.c \
@@ -1353,6 +1568,7 @@ app_exit_result_test: app_exit_result_test.c $(ROOT)/src/solar_os.c $(ROOT)/src/
 terminal_preferences_sticky_test: override CFLAGS += -DSOLAR_OS_BOARD_DISPLAY_DEFAULT_SCALE=2
 terminal_preferences_test terminal_preferences_sticky_test: terminal_preferences_test.c $(ROOT)/src/services/solar_os_terminal_preferences.c $(ROOT)/src/services/solar_os_terminal_preferences.h
 	$(CC) $(CFLAGS) -I. -I$(ROOT)/src -I$(ROOT)/src/services \
+		-I$(ROOT)/components/u8g2/src/clib \
 		terminal_preferences_test.c $(ROOT)/src/services/solar_os_terminal_preferences.c -o $@
 
 EXPANSION_PROFILES_HEADER := $(MANUAL_GENERATED_DIR)/solar_os_expansion_profiles_generated.h
@@ -1360,9 +1576,11 @@ $(EXPANSION_PROFILES_HEADER): $(ROOT)/boards/expansion_drivers.toml $(ROOT)/scri
 	python3 $(ROOT)/scripts/generate_expansion_profiles.py --catalog $(ROOT)/boards/expansion_drivers.toml \
 		--packages "expansion_ssd1306 expansion_ssd1683 driver_display_st7305 expansion_ssd1685 expansion_uc8179 expansion_uc8279" --output $@
 
+expansion_tui_test: override CFLAGS += -DSOLAR_OS_PACKAGE_SERVICE_EXPANSION=1
 expansion_tui_test: expansion_tui_test.c $(ROOT)/src/shell/solar_os_shell_expansion_tui.c $(ROOT)/src/services/solar_os_tui_widgets.c $(EXPANSION_PROFILES_HEADER)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h -ffunction-sections -fdata-sections \
 		-Iexpansion_stubs -I. -I$(MANUAL_GENERATED_DIR) -I$(ROOT)/src -I$(ROOT)/src/services -I$(ROOT)/src/shell -I$(ROOT)/src/apps \
+		-I$(ROOT)/components/u8g2/src/clib \
 		expansion_tui_test.c $(ROOT)/src/services/solar_os_tui_widgets.c -Wl,--gc-sections -o $@
 
 tui_widgets_test: tui_widgets_test.c $(ROOT)/src/services/solar_os_tui_widgets.c $(ROOT)/src/services/solar_os_tui_widgets.h
@@ -1377,34 +1595,62 @@ wireguard_crypto_test: wireguard_crypto_test.c $(ROOT)/components/wireguard_lwip
 		$(ROOT)/components/wireguard_lwip/src/crypto/refc/x25519.c -o $@
 
 meshcore_channel_key_test: meshcore_channel_key_test.cpp \
-		$(ROOT)/src/services/solar_os_meshcore_channel_key.cpp \
-		$(ROOT)/src/services/solar_os_meshcore_channel_key.h \
+		$(ROOT)/modules/meshcore/engine/solar_os_meshcore_channel_key.cpp \
+		$(ROOT)/modules/meshcore/engine/solar_os_meshcore_channel_key.h \
 		$(ROOT)/src/vendor/meshcore/crypto/SHA256.cpp \
 		$(ROOT)/src/vendor/meshcore/crypto/SHA256.h \
 		$(ROOT)/src/vendor/meshcore/crypto/Hash.cpp \
 		$(ROOT)/src/vendor/meshcore/crypto/Hash.h \
 		$(ROOT)/src/vendor/meshcore/crypto/Crypto.cpp
 	$(CXX) $(CXXFLAGS) -std=c++17 -Wall -Wextra -Werror \
-		-I$(ROOT)/src/services -I$(ROOT)/src/vendor/meshcore/crypto \
+		-I$(ROOT)/modules/meshcore/engine -I$(ROOT)/src/services -I$(ROOT)/src/vendor/meshcore/crypto \
 		meshcore_channel_key_test.cpp \
-		$(ROOT)/src/services/solar_os_meshcore_channel_key.cpp \
+		$(ROOT)/modules/meshcore/engine/solar_os_meshcore_channel_key.cpp \
 		$(ROOT)/src/vendor/meshcore/crypto/SHA256.cpp \
 		$(ROOT)/src/vendor/meshcore/crypto/Hash.cpp \
 		$(ROOT)/src/vendor/meshcore/crypto/Crypto.cpp -o $@
 
 meshcore_stream_codec_test: meshcore_stream_codec_test.c \
-		$(ROOT)/src/services/solar_os_meshcore_stream_codec.c \
-		$(ROOT)/src/services/solar_os_meshcore_stream_codec.h
-	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services \
+		$(ROOT)/modules/meshcore/engine/solar_os_meshcore_stream_codec.c \
+		$(ROOT)/modules/meshcore/engine/solar_os_meshcore_stream_codec.h
+	$(CC) $(CFLAGS) -I. -I$(ROOT)/modules/meshcore/engine -I$(ROOT)/src/services \
 		meshcore_stream_codec_test.c \
-		$(ROOT)/src/services/solar_os_meshcore_stream_codec.c -o $@
+		$(ROOT)/modules/meshcore/engine/solar_os_meshcore_stream_codec.c -o $@
 
 meshcore_ble_protocol_test: meshcore_ble_protocol_test.c \
-		$(ROOT)/src/services/solar_os_meshcore_ble_protocol.c \
-		$(ROOT)/src/services/solar_os_meshcore_ble_protocol.h
-	$(CC) $(CFLAGS) -I$(ROOT)/src/services \
+		$(ROOT)/modules/meshcore/engine/solar_os_meshcore_ble_protocol.c \
+		$(ROOT)/modules/meshcore/engine/solar_os_meshcore_ble_protocol.h
+	$(CC) $(CFLAGS) -I$(ROOT)/modules/meshcore/engine -I$(ROOT)/src/services \
 		meshcore_ble_protocol_test.c \
-		$(ROOT)/src/services/solar_os_meshcore_ble_protocol.c -o $@
+		$(ROOT)/modules/meshcore/engine/solar_os_meshcore_ble_protocol.c -o $@
+
+lxmf_format_test: lxmf_format_test.c \
+		$(ROOT)/modules/reticulum/engine/solar_os_lxmf_format.c \
+		$(ROOT)/src/services/solar_os_lxmf_format.h
+	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services \
+		lxmf_format_test.c \
+		$(ROOT)/modules/reticulum/engine/solar_os_lxmf_format.c -o $@
+
+lxmf_stamp_test: lxmf_stamp_test.c \
+		$(ROOT)/modules/reticulum/engine/solar_os_lxmf_stamp.c \
+		$(ROOT)/modules/reticulum/engine/solar_os_lxmf_stamp.h
+	$(CC) $(CFLAGS) -Imodel_bundle_stubs -I. -I$(ROOT)/src/services \
+		-I$(ROOT)/modules/reticulum/engine lxmf_stamp_test.c \
+		$(ROOT)/modules/reticulum/engine/solar_os_lxmf_stamp.c -lcrypto -o $@
+
+reticulum_hdlc_test: reticulum_hdlc_test.c \
+		$(ROOT)/modules/reticulum/engine/solar_os_reticulum_hdlc.c \
+		$(ROOT)/modules/reticulum/engine/solar_os_reticulum_hdlc.h
+	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services \
+		-I$(ROOT)/modules/reticulum/engine reticulum_hdlc_test.c \
+		$(ROOT)/modules/reticulum/engine/solar_os_reticulum_hdlc.c -o $@
+
+reticulum_lora_frame_test: reticulum_lora_frame_test.c \
+		$(ROOT)/modules/reticulum/engine/solar_os_reticulum_lora_frame.c \
+		$(ROOT)/modules/reticulum/engine/solar_os_reticulum_lora_frame.h
+	$(CC) $(CFLAGS) -I. -I$(ROOT)/src/services \
+		-I$(ROOT)/modules/reticulum/engine reticulum_lora_frame_test.c \
+		$(ROOT)/modules/reticulum/engine/solar_os_reticulum_lora_frame.c -o $@
 
 link_repeater_test: link_repeater_test.c \
 		$(ROOT)/src/services/solar_os_link_repeater.c \
@@ -1423,16 +1669,21 @@ time_timezone_test: time_timezone_test.c \
 rtc_service_test: rtc_service_test.c \
 		$(ROOT)/src/services/solar_os_rtc.c \
 		$(ROOT)/src/services/solar_os_rtc.h \
+		$(ROOT)/include/solar_os_rtc_types_v1.h \
 		$(ROOT)/src/services/solar_os_time.h esp_err.h freertos/FreeRTOS.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -I. -I$(ROOT)/src/services \
 		rtc_service_test.c $(ROOT)/src/services/solar_os_rtc.c -o $@
 
 schedule_test: schedule_test.c \
 		$(ROOT)/src/services/solar_os_schedule.c \
-		$(ROOT)/src/services/solar_os_schedule.h
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -include compat.h \
-		-Ischedule_stubs -I. -I$(ROOT)/src -I$(ROOT)/src/services \
-		schedule_test.c $(ROOT)/src/services/solar_os_schedule.c -o $@
+		$(ROOT)/src/services/solar_os_schedule.h \
+		$(ROOT)/src/services/solar_os_native_schedule.c \
+		$(ROOT)/src/services/generated/native_schedule_dispatch.inc \
+		$(ROOT)/include/solar_os_native_schedule_abi.h
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_SCHEDULE=1 -include compat.h \
+		-Ischedule_stubs -I. -I$(ROOT)/include -I$(ROOT)/src -I$(ROOT)/src/services \
+		schedule_test.c $(ROOT)/src/services/solar_os_schedule.c \
+		$(ROOT)/src/services/solar_os_native_schedule.c -o $@
 
 rtc_pcf85063_test: rtc_pcf85063_test.c \
 		$(ROOT)/src/drivers/rtc_pcf85063.c \
@@ -1477,13 +1728,17 @@ test: $(TARGETS)
 	./ble_lua_bindings_test
 	./writer_buffer_test
 	./writer_files_test
+	./file_shortcuts_test
+	./file_search_test
 	./sketch_canvas_test
 	./launcher_layout_test
 	./display_layout_test
 	./gfx_icons_test
 	./text_search_test
+	./syntax_test
 	./doc_layout_test
 	./doc_memory_test
+	./doc_list_test
 	./gesture_command_test
 	./shell_parse_test
 	./shell_launch_test
@@ -1493,8 +1748,12 @@ test: $(TARGETS)
 	./scheduler_test
 	./schedule_test
 	./script_lifecycle_test
+	./native_logic_test
 	./app_file_types_test
 	./gameboy_support_test
+	./uxn_core_test
+	./uxn_workspace_test
+	./uxn_adapter_test
 	./storage_mounts_test
 	./storage_usb_mounts_test
 	./json_scan_test
@@ -1503,24 +1762,30 @@ test: $(TARGETS)
 	./usb_hid_input_test
 	./usb_hid_keyboard_report_test
 	./usb_service_test
+	./usb_service_boot_off_test
 	./usb_service_no_cdc_test
 	./usb_service_storage_test
 	./usb_service_vbus_test
 	./cdc_lifecycle_test
 	./touch_gesture_test
+	./keyboard_layout_test
 	./unistroke_test
 	./graffiti_test
 	./board_caps_test
 	./hid_keyboard_report_test
 	./ble_keyboard_scan_policy_test
+	./ps2_bus_test
 	./ps2_keyboard_test
 	./ps2_keyboard_job_test
 	./ps2_mouse_test
 	./cardkb_codec_test
+	./stc8h_compose_test
 	./inputronic_keyboard_test
 	./tab5_keyboard_test
 	./matrix_keyboard_test
 	./input_keymap_service_test
+	./input_keymap_layout_test
+	./qemu_input_test
 	./cl32_keyboard_test
 	./battery_service_test
 	./batmon_job_test
@@ -1548,6 +1813,7 @@ test: $(TARGETS)
 	./rtspd_audio_only_test
 	./rtsp_receiver_test
 	./rtsp_auth_test
+	./rtsp_auth_store_test
 	./rtsp_client_test
 	./gfx_mono_raster_test
 	./rgb565_raster_test
@@ -1581,6 +1847,8 @@ test: $(TARGETS)
 	./terminal_geometry_test
 	./app_exit_result_test
 	./shell_table_test
+	./font_packs_test
+	./keyboard_layout_switch_test
 	./io_layout_test
 	./io_layout_can_test
 	./power_key_test
@@ -1593,6 +1861,10 @@ test: $(TARGETS)
 	./meshcore_channel_key_test
 	./meshcore_stream_codec_test
 	./meshcore_ble_protocol_test
+	./lxmf_format_test
+	./lxmf_stamp_test
+	./reticulum_hdlc_test
+	./reticulum_lora_frame_test
 	./link_repeater_test
 	./time_timezone_test
 	./rtc_service_test
@@ -1654,7 +1926,8 @@ test: $(TARGETS)
 	./lr11xx_service_test
 
 clean:
-	$(RM) $(TARGETS) model_bundle_test inference_lua_json_test zoo_test
+	$(RM) $(TARGETS) model_bundle_test inference_lua_json_test zoo_test himax_model_test playground_install_test
+	$(RM) -r reticulum_obj reticulum_service_test lxmf_sync_test
 	$(RM) -r generated
 
 # ---------------------------------------------------------------------------
@@ -1775,15 +2048,17 @@ TARGETS += sc2_client_lowram_test
 sc2_provider_test: sc2_provider_test.c messaging_service_test.c $(SC2E_DIR)/solar_os_sc2_provider.c \
         $(ROOT)/src/services/solar_os_messaging_rooms.inc \
         $(SC2E_DIR)/solar_os_sc2_provider.h $(ROOT)/src/services/solar_os_contacts.c \
+        $(ROOT)/src/services/solar_os_native_sc2_profile.c $(ROOT)/src/services/generated/native_sc2_profile_dispatch.inc \
         $(ROOT)/src/services/solar_os_messaging.c $(ROOT)/src/services/solar_os_messaging_registry.inc \
         $(ROOT)/src/services/solar_os_messaging_types.c $(ROOT)/src/services/solar_os_messaging.h \
         $(ROOT)/src/services/solar_os_messaging_types.h messaging_stubs/freertos/semphr.h \
         $(ROOT)/src/services/solar_os_storage.c $(ROOT)/src/services/solar_os_storage.h
-	$(CC) $(CFLAGS) -pthread -D_GNU_SOURCE -DpdTICKS_TO_MS\(ticks\)=\(ticks\) -include compat.h \
+	$(CC) $(CFLAGS) -pthread -D_GNU_SOURCE -DSOLAR_OS_PACKAGE_SERVICE_SC2_PROVIDER=1 -DpdTICKS_TO_MS\(ticks\)=\(ticks\) -include compat.h \
 		-ffunction-sections -fdata-sections \
 		-Imessaging_stubs -I. -I$(ROOT)/src -I$(ROOT)/src/services -I$(SC2_DIR)/include \
 		-I$(ROOT)/src/board -I$(ROOT)/src/drivers \
 		$< $(ROOT)/src/services/solar_os_messaging_types.c $(SC2_DIR)/src/sc2_codec.c \
+        $(ROOT)/src/services/solar_os_native_sc2_profile.c \
 		$(ROOT)/src/services/solar_os_storage.c -Wl,--gc-sections \
 		-Wl,--wrap=solar_os_storage_is_mounted,--wrap=solar_os_storage_sd_is_mounted \
 		-Wl,--wrap=solar_os_storage_flash_is_mounted,--wrap=solar_os_storage_flash_mount_point \
@@ -1894,3 +2169,104 @@ epd_ssd1683_test epd_ssd1677_test epd_ssd2677_test epd_ssd1685_test: $(ROOT)/src
 
 epd_it8951_test epd_ssd1680_test epd_uc8179_test epd_uc8279_test: override CFLAGS += -I$(ROOT)/src
 epd_it8951_test epd_ssd1680_test epd_uc8179_test epd_uc8279_test: $(ROOT)/src/services/solar_os_epd.c $(ROOT)/src/services/solar_os_epd.h $(ROOT)/src/drivers/epd_pixel_budget.c
+
+# Reticulum: the job against a scripted service, and the service and job on
+# the real microReticulum, whose crypto overlay needs mbedTLS (the ESP-IDF
+# copy that PlatformIO installs; set RETICULUM_MBEDTLS_DIR= to skip).
+RETICULUM_STUBS := reticulum_stubs
+# Threads and a C++ library: always under the sanitizers (RETICULUM_SANITIZE=
+# to build without).
+RETICULUM_SANITIZE ?= -fsanitize=address,undefined -fno-omit-frame-pointer
+# c++, not make's g++: the dev container's c++ sends sanitized builds to clang.
+RETICULUM_CXX ?= c++
+RETICULUM_INC := $(RETICULUM_SANITIZE) -D_GNU_SOURCE -include $(RETICULUM_STUBS)/host_compat.h -idirafter $(ROOT)/include \
+	-I$(RETICULUM_STUBS) -I. -I$(ROOT)/src -I$(ROOT)/src/jobs -I$(ROOT)/src/services \
+	-I$(ROOT)/modules/reticulum/engine
+RETICULUM_FREERTOS := $(RETICULUM_STUBS)/host_platform.c $(RETICULUM_STUBS)/host_platform.h \
+	$(wildcard $(RETICULUM_STUBS)/freertos/*.h)
+
+reticulum_job_test: reticulum_job_test.c $(ROOT)/src/jobs/solar_os_reticulum_job.c $(RETICULUM_FREERTOS)
+	$(CC) $(CFLAGS) $(RETICULUM_INC) reticulum_job_test.c \
+		$(RETICULUM_STUBS)/host_platform.c -lpthread -o $@
+
+TARGETS += reticulum_job_test
+
+RETICULUM_MBEDTLS_DIR ?= $(firstword $(wildcard $(HOME)/.platformio/packages/framework-espidf/components/mbedtls/mbedtls))
+RNS_DIR := $(ROOT)/src/vendor/microreticulum
+RNS_OBJ := reticulum_obj
+# RNS_RESOURCE_MAX_TRANSFER_SIZE matches the external module build.
+RNS_DEFS := -DUSTORE_USE_UNIVERSALFS=1 -DRNS_USE_FS=1 -DRNS_LOG_LEVEL=4 \
+	-DRNS_PERSIST_PATHS=0 -DRNS_PERSIST_KNOWN_DESTINATIONS=0 \
+	-DRNS_PERSIST_HASHLIST=0 \
+	-DRNS_RESOURCE_MAX_TRANSFER_SIZE=131072 \
+	'-DMBEDTLS_CONFIG_FILE="rns_mbedtls_config.h"'
+# microReticulum's own idiom, RNS::Link({RNS::Type::NONE}), draws clang's
+# braced-scalar warning in the code that uses it.
+RNS_INC := $(RETICULUM_INC) -Wno-braced-scalar-init -isystem $(RNS_DIR) -isystem $(RETICULUM_MBEDTLS_DIR)/include \
+	-I$(ROOT)/components/wireguard_lwip/src
+RNS_CXXFLAGS := $(filter-out -std=% -Werror,$(CFLAGS)) -std=gnu++17 -w
+RNS_LIB_SRCS := $(shell find $(RNS_DIR) -name '*.cpp' 2>/dev/null)
+RNS_C_SRCS := $(shell find $(RNS_DIR) -name '*.c' 2>/dev/null) \
+	$(addprefix $(ROOT)/src/vendor/meshcore/ed25519/,add_scalar.c fe.c ge.c key_exchange.c keypair.c sc.c sha512.c sign.c verify.c) \
+	$(ROOT)/components/wireguard_lwip/src/crypto/refc/x25519.c
+RNS_MBEDTLS_SRCS := $(addprefix $(RETICULUM_MBEDTLS_DIR)/library/,md.c sha256.c sha512.c aes.c platform_util.c constant_time.c)
+RNS_LIB_OBJS := $(patsubst $(ROOT)/%.cpp,$(RNS_OBJ)/%.o,$(RNS_LIB_SRCS)) \
+	$(patsubst $(ROOT)/%.c,$(RNS_OBJ)/%.o,$(RNS_C_SRCS)) \
+	$(addprefix $(RNS_OBJ)/mbedtls/,$(notdir $(RNS_MBEDTLS_SRCS:.c=.o)))
+RETICULUM_SERVICE_SRCS := $(addprefix $(ROOT)/modules/reticulum/engine/,solar_os_reticulum.cpp \
+	solar_os_reticulum_lora.cpp solar_os_reticulum_tcp.cpp)
+RETICULUM_SERVICE_C_SRCS := $(addprefix $(ROOT)/modules/reticulum/engine/,solar_os_reticulum_lora_frame.c \
+	solar_os_reticulum_hdlc.c) $(ROOT)/src/jobs/solar_os_reticulum_job.c
+
+$(RNS_OBJ)/%.o: $(ROOT)/%.cpp $(RETICULUM_STUBS)/rns_mbedtls_config.h
+	@mkdir -p $(dir $@)
+	$(RETICULUM_CXX) $(RNS_CXXFLAGS) $(RNS_DEFS) $(RNS_INC) -c $< -o $@
+
+# orlp's Ed25519 shifts negative limbs on purpose, as MeshCore's copy does.
+$(RNS_OBJ)/%.o: $(ROOT)/%.c $(RETICULUM_STUBS)/rns_mbedtls_config.h
+	@mkdir -p $(dir $@)
+	$(CC) $(filter-out -Werror,$(CFLAGS)) -w $(RNS_DEFS) $(RNS_INC) -fno-sanitize=shift -c $< -o $@
+
+$(RNS_OBJ)/mbedtls/%.o: $(RETICULUM_MBEDTLS_DIR)/library/%.c $(RETICULUM_STUBS)/rns_mbedtls_config.h
+	@mkdir -p $(dir $@)
+	$(CC) $(filter-out -Werror,$(CFLAGS)) -w $(RNS_DEFS) $(RNS_INC) -c $< -o $@
+
+# The SolarOS sources under test keep -Werror; the library does not.
+RETICULUM_TEST_C_SRCS := $(RETICULUM_SERVICE_C_SRCS) $(RETICULUM_STUBS)/host_platform.c
+RETICULUM_TEST_C_OBJS := $(addprefix $(RNS_OBJ)/test/,$(notdir $(RETICULUM_TEST_C_SRCS:.c=.o)))
+define RETICULUM_TEST_C_RULE
+$(RNS_OBJ)/test/$(notdir $(1:.c=.o)): $(1) $(RETICULUM_FREERTOS) $(wildcard $(ROOT)/modules/reticulum/engine/solar_os_reticulum*.h) $(ROOT)/src/services/solar_os_reticulum.h
+	@mkdir -p $(RNS_OBJ)/test
+	$$(CC) $$(CFLAGS) $$(RETICULUM_INC) -c $(1) -o $$@
+endef
+$(foreach s,$(RETICULUM_TEST_C_SRCS),$(eval $(call RETICULUM_TEST_C_RULE,$(s))))
+
+reticulum_service_test: reticulum_service_test.cpp $(RETICULUM_SERVICE_SRCS) \
+		$(RETICULUM_TEST_C_OBJS) $(RNS_LIB_OBJS) \
+		$(wildcard $(ROOT)/modules/reticulum/engine/solar_os_reticulum*.h) $(ROOT)/src/services/solar_os_reticulum.h
+	@test -n "$(RETICULUM_MBEDTLS_DIR)" || { echo "set RETICULUM_MBEDTLS_DIR to an mbedTLS 3.x source tree"; exit 1; }
+	$(RETICULUM_CXX) $(filter-out -std=%,$(CFLAGS)) -std=gnu++17 $(RNS_DEFS) $(RNS_INC) \
+		reticulum_service_test.cpp $(RETICULUM_SERVICE_SRCS) \
+		$(RETICULUM_TEST_C_OBJS) $(RNS_LIB_OBJS) -lpthread -o $@
+
+# The LXMF service is included whole, so a test reaches its internals.
+LXMF_SYNC_C_SRCS := $(ROOT)/modules/reticulum/engine/solar_os_lxmf_format.c
+LXMF_SYNC_C_OBJS := $(addprefix $(RNS_OBJ)/test/,$(notdir $(LXMF_SYNC_C_SRCS:.c=.o)))
+$(foreach s,$(LXMF_SYNC_C_SRCS),$(eval $(call RETICULUM_TEST_C_RULE,$(s))))
+
+lxmf_sync_test: lxmf_sync_test.cpp $(ROOT)/modules/reticulum/engine/solar_os_lxmf.cpp \
+		$(LXMF_SYNC_C_OBJS) $(RNS_OBJ)/test/host_platform.o $(RNS_LIB_OBJS) \
+		$(wildcard $(ROOT)/modules/reticulum/engine/solar_os_lxmf*.h) $(wildcard $(ROOT)/src/services/solar_os_lxmf*.h)
+	@test -n "$(RETICULUM_MBEDTLS_DIR)" || { echo "set RETICULUM_MBEDTLS_DIR to an mbedTLS 3.x source tree"; exit 1; }
+	$(RETICULUM_CXX) $(filter-out -std=%,$(CFLAGS)) -std=gnu++17 -Wno-deprecated-declarations \
+		-Wno-missing-field-initializers -Wno-extra -DSOLAR_OS_RETICULUM_EXTERNAL=1 $(RNS_DEFS) $(RNS_INC) \
+		lxmf_sync_test.cpp $(LXMF_SYNC_C_OBJS) $(RNS_OBJ)/test/host_platform.o \
+		$(RNS_LIB_OBJS) -lpthread -o $@
+
+.PHONY: reticulum-test
+reticulum-test: reticulum_job_test $(if $(RETICULUM_MBEDTLS_DIR),reticulum_service_test lxmf_sync_test)
+	./reticulum_job_test
+	$(if $(RETICULUM_MBEDTLS_DIR),./reticulum_service_test)
+	$(if $(RETICULUM_MBEDTLS_DIR),./lxmf_sync_test)
+
+test: reticulum-test

@@ -21,7 +21,8 @@
 #include "solar_os_storage.h"
 #include "solar_os_stb_image.h"
 #include "solar_os_terminal.h"
-#include "solar_os_vector.h"
+#include "solar_os_native_client.h"
+#include "solar_os_native_vector.h"
 #include "solar_os_webp_decoder.h"
 
 #define VIEW_MAX_PIXELS (2U * 1024U * 1024U)
@@ -44,6 +45,7 @@ typedef struct {
     uint32_t height;
     uint8_t *pixels;
     uint8_t channels;
+    bool decoded_for_fit;
     uint32_t frame_count;
     uint32_t frame_index;
     uint32_t next_frame_ms;
@@ -55,6 +57,11 @@ typedef struct {
     view_mode_t mode;
     bool loaded;
     bool suspended;
+    bool fullscreen;
+    uint8_t *rgb565;
+    size_t rgb565_capacity;
+    solar_os_display_rect_t presented_rect;
+    bool direct_presented;
     int pan_x;
     int pan_y;
     char path[SOLAR_OS_STORAGE_PATH_MAX];
@@ -86,7 +93,7 @@ static int32_t view_read_le32s(const uint8_t *data)
 static uint8_t *view_alloc(size_t len)
 {
     return solar_os_memory_alloc(len,
-                                 SOLAR_OS_MEMORY_EXTERNAL_REQUIRED,
+                                 SOLAR_OS_MEMORY_EXTERNAL_PREFERRED,
                                  "view.image");
 }
 
@@ -119,6 +126,7 @@ static void view_free_image(view_image_t *image)
     solar_os_memory_free(image->frame_delays_ms);
     image->pixels = NULL;
     image->channels = 0;
+    image->decoded_for_fit = false;
     image->frame_delays_ms = NULL;
     image->width = 0;
     image->height = 0;
@@ -269,8 +277,10 @@ static esp_err_t view_decode_stb(FILE *file,
     uint8_t *pixels = NULL;
     uint32_t width = 0;
     uint32_t height = 0;
-    if (color && scale_jpeg) {
-        err = solar_os_stb_decode_jpeg_rgb_scaled(image_data,
+    const bool decode_for_fit = scale_jpeg && target_width && target_height;
+    if (decode_for_fit) {
+        err = (color ? solar_os_stb_decode_jpeg_rgb_scaled :
+                       solar_os_stb_decode_jpeg_gray_scaled)(image_data,
                                                   image_len,
                                                   VIEW_MAX_PIXELS,
                                                   target_width,
@@ -300,6 +310,7 @@ static esp_err_t view_decode_stb(FILE *file,
         image->height = height;
         image->pixels = pixels;
         image->channels = color ? 3U : 1U;
+        image->decoded_for_fit = decode_for_fit;
         image->frame_count = 1;
         SOLAR_OS_LOGI(TAG, "decoded %s %" PRIu32 "x%" PRIu32 " bytes=%u",
                  format != NULL ? format : "image",
@@ -330,6 +341,9 @@ static esp_err_t view_decode_gif(FILE *file,
                                  uint32_t target_height,
                                  bool color)
 {
+    const solar_os_native_vector_api_v1_t *vector = solar_os_native_vector_get(
+        solar_os_native_vector_get_service, sizeof(*vector));
+    if (!vector) return ESP_ERR_NOT_SUPPORTED;
     uint8_t *image_data = NULL;
     size_t image_len = 0;
 
@@ -350,7 +364,7 @@ static esp_err_t view_decode_gif(FILE *file,
                                     max_stored_pixels,
                                     target_width,
                                     target_height,
-                                    solar_os_vector_rgba_to_rgb_scaled,
+                                    vector->rgba_to_rgb_scaled,
                                     &animation) :
         solar_os_stb_decode_gif_gray(image_data,
                                      image_len,
@@ -358,7 +372,7 @@ static esp_err_t view_decode_gif(FILE *file,
                                      max_stored_pixels,
                                      target_width,
                                      target_height,
-                                     solar_os_vector_rgba_to_gray_scaled,
+                                     vector->rgba_to_gray_scaled,
                                      &animation);
     if (err == ESP_OK) {
         view_error_detail[0] = '\0';
@@ -878,8 +892,9 @@ static void view_reset_pan(solar_os_gfx_t *gfx)
         return;
     }
 
-    const int screen_width = (int)solar_os_gfx_width(gfx);
-    const int screen_height = (int)solar_os_gfx_height(gfx);
+    const solar_os_display_rect_t bounds = view_state.fullscreen ?
+        solar_os_gfx_panel_bounds(gfx) : solar_os_gfx_canvas_bounds(gfx);
+    const int screen_width = bounds.width, screen_height = bounds.height;
     const int image_width = (int)view_state.image.width;
     const int image_height = (int)view_state.image.height;
     view_state.pan_x = image_width > screen_width ? (screen_width - image_width) / 2 : 0;
@@ -892,8 +907,9 @@ static void view_clamp_pan(solar_os_gfx_t *gfx)
         return;
     }
 
-    const int screen_width = (int)solar_os_gfx_width(gfx);
-    const int screen_height = (int)solar_os_gfx_height(gfx);
+    const solar_os_display_rect_t bounds = view_state.fullscreen ?
+        solar_os_gfx_panel_bounds(gfx) : solar_os_gfx_canvas_bounds(gfx);
+    const int screen_width = bounds.width, screen_height = bounds.height;
     const int image_width = (int)view_state.image.width;
     const int image_height = (int)view_state.image.height;
 
@@ -980,6 +996,58 @@ static void view_draw_scaled(solar_os_gfx_t *gfx,
                                    NULL);
 }
 
+static bool view_present_color(solar_os_gfx_t *gfx, int x, int y, int width, int height)
+{
+    const view_image_t *image = &view_state.image;
+    if (image->channels != 3U ||
+        !solar_os_gfx_supports_frame_format(gfx, SOLAR_OS_DISPLAY_FORMAT_RGB565))
+        return false;
+
+    /* Clip in canvas coordinates before submitting an unsigned panel raster.
+     * Actual-size images can extend past any edge, including in fullscreen. */
+    const solar_os_display_rect_t panel = solar_os_gfx_panel_bounds(gfx);
+    const int left = x > panel.x ? x : panel.x;
+    const int top = y > panel.y ? y : panel.y;
+    const int right = x + width < panel.x + panel.width ? x + width : panel.x + panel.width;
+    const int bottom = y + height < panel.y + panel.height ? y + height : panel.y + panel.height;
+    const int w = right - left, h = bottom - top;
+    if (w <= 0 || h <= 0 || w > UINT16_MAX / 2 || h > UINT16_MAX) return false;
+    const size_t bytes = (size_t)w * h * 2U;
+    if (bytes > view_state.rgb565_capacity) {
+        uint8_t *pixels = solar_os_memory_realloc(view_state.rgb565, bytes,
+            SOLAR_OS_MEMORY_EXTERNAL_REQUIRED, "view.rgb565");
+        if (!pixels) return false;
+        view_state.rgb565 = pixels;
+        view_state.rgb565_capacity = bytes;
+    }
+    const uint8_t *pixels = view_current_frame_pixels(&view_state.image);
+    for (int row = 0; row < h; row++) {
+        const size_t sy = (uint64_t)(top + row - y) * image->height / height;
+        uint8_t *out = view_state.rgb565 + (size_t)row * w * 2U;
+        for (int col = 0; col < w; col++) {
+            const size_t sx = (uint64_t)(left + col - x) * image->width / width;
+            const uint8_t *rgb = pixels + (sy * image->width + sx) * 3U;
+            const uint16_t color = ((uint16_t)(rgb[0] & 0xf8U) << 8U) |
+                ((uint16_t)(rgb[1] & 0xfcU) << 3U) | (rgb[2] >> 3U);
+            out[col * 2U] = color >> 8U;
+            out[col * 2U + 1U] = color;
+        }
+    }
+    const solar_os_display_rect_t rect = {left, top, w, h};
+    if (!view_state.direct_presented ||
+        memcmp(&rect, &view_state.presented_rect, sizeof(rect)) != 0)
+        solar_os_gfx_present(gfx); /* Publish the cleared background first. */
+    const solar_os_display_raster_t raster = {
+        .data = view_state.rgb565, .data_size = bytes,
+        .source_width = w, .source_height = h, .source_stride = w * 2U,
+        .width = w, .height = h, .format = SOLAR_OS_DISPLAY_FORMAT_RGB565,
+    };
+    view_state.direct_presented =
+        solar_os_gfx_present_frame_at(gfx, &raster, left, top) == ESP_OK;
+    view_state.presented_rect = rect;
+    return view_state.direct_presented;
+}
+
 static void view_render(solar_os_context_t *ctx)
 {
     solar_os_gfx_t *gfx = solar_os_context_gfx(ctx);
@@ -987,8 +1055,9 @@ static void view_render(solar_os_context_t *ctx)
         return;
     }
 
-    const int screen_width = (int)solar_os_gfx_width(gfx);
-    const int screen_height = (int)solar_os_gfx_height(gfx);
+    const solar_os_display_rect_t bounds = view_state.fullscreen ?
+        solar_os_gfx_panel_bounds(gfx) : solar_os_gfx_canvas_bounds(gfx);
+    const int screen_width = bounds.width, screen_height = bounds.height;
     int draw_width = (int)view_state.image.width;
     int draw_height = (int)view_state.image.height;
     int origin_x = 0;
@@ -1013,7 +1082,10 @@ static void view_render(solar_os_context_t *ctx)
     }
 
     solar_os_gfx_clear(gfx, SOLAR_OS_GFX_COLOR_WHITE);
-    view_draw_scaled(gfx, origin_x, origin_y, draw_width, draw_height);
+    if (view_present_color(gfx, bounds.x + origin_x, bounds.y + origin_y, draw_width, draw_height))
+        return;
+    view_state.direct_presented = false;
+    view_draw_scaled(gfx, bounds.x + origin_x, bounds.y + origin_y, draw_width, draw_height);
     solar_os_gfx_present(gfx);
 }
 
@@ -1125,6 +1197,7 @@ static esp_err_t view_start(solar_os_context_t *ctx)
 static void view_stop(solar_os_context_t *ctx)
 {
     view_free_image(&view_state.image);
+    solar_os_memory_free(view_state.rgb565);
     memset(&view_state, 0, sizeof(view_state));
     solar_os_context_set_graphics_active(ctx, false);
 }
@@ -1138,6 +1211,7 @@ static void view_suspend(solar_os_context_t *ctx)
 static void view_resume(solar_os_context_t *ctx)
 {
     view_state.suspended = false;
+    view_state.direct_presented = false;
     if (view_state.loaded) {
         solar_os_context_set_graphics_active(ctx, true);
         view_state.image.next_frame_ms = 0;
@@ -1206,11 +1280,22 @@ static bool view_event(solar_os_context_t *ctx, const solar_os_event_t *event)
         break;
     case 'f':
     case 'F':
-        view_state.mode = view_state.mode == VIEW_MODE_FIT ? VIEW_MODE_ACTUAL : VIEW_MODE_FIT;
+        view_state.fullscreen = !view_state.fullscreen;
         view_reset_pan(solar_os_context_gfx(ctx));
         redraw = true;
         break;
     case '0':
+        if (view_state.image.decoded_for_fit) {
+            view_image_t actual = {0};
+            esp_err_t err = view_decode_file(view_state.path, &actual, 0, 0,
+                                             view_state.image.channels == 3U, false);
+            if (err != ESP_OK) {
+                SOLAR_OS_LOGW(TAG, "actual-size image unavailable: %s", esp_err_to_name(err));
+                break;
+            }
+            view_free_image(&view_state.image);
+            view_state.image = actual;
+        }
         view_state.mode = VIEW_MODE_ACTUAL;
         view_reset_pan(solar_os_context_gfx(ctx));
         redraw = true;

@@ -1,9 +1,11 @@
 #include "solar_os_terminal_preferences.h"
+#include "solar_os_terminal_text_sizes.h"
 #include <string.h>
 #include <stdatomic.h>
 
 #include "nvs.h"
 #include "solar_os_board.h"
+#include "solar_os_display.h"
 
 #define TERM_NVS_NAMESPACE "terminal"
 #define TERM_NVS_ORIENTATION_KEY "orientation"
@@ -13,9 +15,12 @@
 #define TERM_NVS_STATUS_BAR_KEY "statusbar"
 #define TERM_NVS_CURSOR_KEY "cursor"
 
-/* One atomic value keeps shape/mode consistent across display and port shells.
- * Bits: 1 = underscore, 0 = steady. Zero is the factory block/blink setting. */
-static atomic_uint cursor_preference = ATOMIC_VAR_INIT(4);
+/* Bits: 1 = underscore, 0 = steady. All four saved values, including zero
+ * (block/blink), are explicit overrides. Keep an absent preference distinct
+ * so defaults can follow each display, even when it registers after a query. */
+#define TERM_CURSOR_UNSET 4U
+#define TERM_CURSOR_UNLOADED 5U
+static atomic_uint cursor_preference = ATOMIC_VAR_INIT(TERM_CURSOR_UNLOADED);
 #define TERM_DEFAULT_FONT SOLAR_OS_TERMINAL_FONT_COMPACT
 /* A board may pick a different factory default text size for its panel via
  * SOLAR_OS_BOARD_TERMINAL_DEFAULT_TEXT_SIZE (a solar_os_terminal_text_size_t
@@ -45,15 +50,14 @@ bool solar_os_terminal_profile_is_valid(const solar_os_terminal_profile_t *profi
         orientation_is_valid(profile->orientation_degrees) &&
         profile->font >= SOLAR_OS_TERMINAL_FONT_MONO &&
         profile->font <= SOLAR_OS_TERMINAL_FONT_COMPACT &&
-        profile->text_size >= SOLAR_OS_TERMINAL_TEXT_SIZE_14 &&
-        profile->text_size < SOLAR_OS_TERMINAL_TEXT_SIZE_COUNT &&
+        solar_os_terminal_text_size_is_valid(profile->text_size) &&
         profile->scale <= 4;
 }
 
-void solar_os_terminal_profile_load_preferences(solar_os_terminal_profile_t *profile)
+unsigned solar_os_terminal_profile_load_preferences(solar_os_terminal_profile_t *profile)
 {
     if (profile == NULL) {
-        return;
+        return 0;
     }
 
     *profile = (solar_os_terminal_profile_t) {
@@ -67,9 +71,10 @@ void solar_os_terminal_profile_load_preferences(solar_os_terminal_profile_t *pro
 
     nvs_handle_t nvs;
     if (nvs_open(TERM_NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) {
-        return;
+        return 0;
     }
 
+    unsigned saved = 0;
     uint16_t value = 0;
     if (nvs_get_u16(nvs, TERM_NVS_ORIENTATION_KEY, &value) == ESP_OK &&
         orientation_is_valid(value)) {
@@ -80,17 +85,31 @@ void solar_os_terminal_profile_load_preferences(solar_os_terminal_profile_t *pro
         profile->font = (solar_os_terminal_font_t)value;
     }
     if (nvs_get_u16(nvs, TERM_NVS_TEXT_SIZE_KEY, &value) == ESP_OK &&
-        value < SOLAR_OS_TERMINAL_TEXT_SIZE_COUNT) {
+        solar_os_terminal_text_size_is_valid(value)) {
         profile->text_size = (solar_os_terminal_text_size_t)value;
+        saved |= SOLAR_OS_TERMINAL_SAVED_TEXT_SIZE;
     }
     if (nvs_get_u16(nvs, TERM_NVS_PALETTE_KEY, &value) == ESP_OK && value <= 1) {
         profile->palette_inverted = value != 0;
     }
     if (nvs_get_u16(nvs, TERM_NVS_STATUS_BAR_KEY, &value) == ESP_OK && value <= 1) {
         profile->status_bar_visible = value != 0;
+        saved |= SOLAR_OS_TERMINAL_SAVED_STATUS_BAR;
     }
 
     nvs_close(nvs);
+    return saved;
+}
+
+void solar_os_terminal_profile_apply_canvas_defaults(solar_os_terminal_profile_t *profile,
+    unsigned saved, unsigned width, unsigned height)
+{
+    if (!(saved & SOLAR_OS_TERMINAL_SAVED_TEXT_SIZE) && (width <= 128U || height <= 48U)) {
+        profile->text_size = SOLAR_OS_TERMINAL_TEXT_SIZE_7;
+    }
+    if (!(saved & SOLAR_OS_TERMINAL_SAVED_STATUS_BAR) && (height <= 32U || width < 80U)) {
+        profile->status_bar_visible = false;
+    }
 }
 
 static esp_err_t save_u16(const char *key, uint16_t value)
@@ -112,21 +131,46 @@ static esp_err_t save_u16(const char *key, uint16_t value)
 void solar_os_terminal_get_cursor_preference(solar_os_terminal_cursor_shape_t *shape,
                                               bool *blink)
 {
+    solar_os_terminal_get_cursor_preference_for_display(NULL, shape, blink);
+}
+
+static unsigned load_cursor_preference(void)
+{
     unsigned value = atomic_load(&cursor_preference);
-    if (value > 3U) {
-        uint16_t saved = 0;
+    if (value == TERM_CURSOR_UNLOADED) {
+        uint16_t saved = TERM_CURSOR_UNSET;
         nvs_handle_t nvs;
         if (nvs_open(TERM_NVS_NAMESPACE, NVS_READONLY, &nvs) == ESP_OK) {
             if (nvs_get_u16(nvs, TERM_NVS_CURSOR_KEY, &saved) != ESP_OK || saved > 3U)
-                saved = 0;
+                saved = TERM_CURSOR_UNSET;
             nvs_close(nvs);
         }
-        unsigned expected = 4;
+        unsigned expected = TERM_CURSOR_UNLOADED;
         atomic_compare_exchange_strong(&cursor_preference, &expected, saved);
         value = atomic_load(&cursor_preference);
     }
+    return value;
+}
+
+static void cursor_preference_values(unsigned value, bool epaper,
+    solar_os_terminal_cursor_shape_t *shape, bool *blink)
+{
+    if (value == TERM_CURSOR_UNSET) value = epaper ? 1U : 0U;
     if (shape != NULL) *shape = (solar_os_terminal_cursor_shape_t)(value >> 1U);
     if (blink != NULL) *blink = (value & 1U) == 0;
+}
+
+void solar_os_terminal_get_cursor_preference_for_display(const u8g2_t *u8g2,
+    solar_os_terminal_cursor_shape_t *shape, bool *blink)
+{
+    unsigned value = load_cursor_preference();
+    cursor_preference_values(value, value == TERM_CURSOR_UNSET && solar_os_display_is_epaper(u8g2), shape, blink);
+}
+
+void solar_os_terminal_get_cursor_preference_for_panel(bool epaper,
+    solar_os_terminal_cursor_shape_t *shape, bool *blink)
+{
+    cursor_preference_values(load_cursor_preference(), epaper, shape, blink);
 }
 
 esp_err_t solar_os_terminal_set_cursor_preference(solar_os_terminal_cursor_shape_t shape,
@@ -184,8 +228,7 @@ esp_err_t solar_os_terminal_profile_save_scale(const char *display, uint8_t scal
 
 esp_err_t solar_os_terminal_profile_save_orientation(uint16_t degrees)
 {
-    return orientation_is_valid(degrees) ?
-        save_u16(TERM_NVS_ORIENTATION_KEY, degrees) : ESP_ERR_INVALID_ARG;
+    return solar_os_terminal_profile_save_display_orientation("display0", degrees);
 }
 
 uint16_t solar_os_terminal_profile_load_display_orientation(const char *display, uint16_t fallback)
@@ -232,8 +275,7 @@ esp_err_t solar_os_terminal_profile_save_font(solar_os_terminal_font_t font)
 esp_err_t solar_os_terminal_profile_save_text_size(
     solar_os_terminal_text_size_t text_size)
 {
-    return text_size >= SOLAR_OS_TERMINAL_TEXT_SIZE_14 &&
-        text_size < SOLAR_OS_TERMINAL_TEXT_SIZE_COUNT ?
+    return solar_os_terminal_text_size_is_valid(text_size) ?
         save_u16(TERM_NVS_TEXT_SIZE_KEY, (uint16_t)text_size) : ESP_ERR_INVALID_ARG;
 }
 

@@ -68,7 +68,8 @@ typedef struct {
     size_t count;
     size_t blob_used;
     char *blob;
-    bool packed;
+    size_t readers;
+    bool packed, attached;
     solar_os_manual_page_t pages[];
 } docs_manual_index_t;
 
@@ -131,6 +132,7 @@ static esp_err_t docs_catalog_page_applies(
 
 static portMUX_TYPE docs_lock = portMUX_INITIALIZER_UNLOCKED;
 static solar_os_docs_status_t docs_status;
+static uint64_t docs_generation;
 static docs_manual_index_t *docs_manual_index;
 static docs_manual_index_t *docs_manual_retired_index;
 
@@ -148,12 +150,42 @@ static void docs_manual_index_replace(docs_manual_index_t *replacement)
     docs_manual_index_t *expired = docs_manual_retired_index;
     docs_manual_retired_index = docs_manual_index;
     docs_manual_index = replacement;
+    if (replacement) replacement->attached = true;
+    if (expired) {
+        expired->attached = false;
+        if (expired->readers) expired = NULL;
+    }
     portEXIT_CRITICAL(&docs_lock);
 
-    /* API users keep page pointers only for one synchronous Help operation.
-     * Retain one complete prior generation across the next package update so
-     * a concurrent reader can finish without observing freed metadata. */
+    /* Keep the preceding generation for callers of the legacy pointer API.
+     * Explicit snapshots can outlive any number of catalog updates. */
     docs_manual_index_free(expired);
+}
+
+bool solar_os_docs_manual_snapshot_acquire(solar_os_manual_catalog_t *catalog)
+{
+    if (!catalog) return false;
+    *catalog = (solar_os_manual_catalog_t){0};
+    portENTER_CRITICAL(&docs_lock);
+    docs_manual_index_t *index = docs_status.available ? docs_manual_index : NULL;
+    if (index && index->readers < SIZE_MAX) {
+        index->readers++;
+        *catalog = (solar_os_manual_catalog_t){.pages = index->pages, .count = index->count, .pin = index};
+    }
+    portEXIT_CRITICAL(&docs_lock);
+    return catalog->pin != NULL;
+}
+
+void solar_os_docs_manual_snapshot_release(solar_os_manual_catalog_t *catalog)
+{
+    if (!catalog || !catalog->pin) return;
+    docs_manual_index_t *index = catalog->pin;
+    *catalog = (solar_os_manual_catalog_t){0};
+    portENTER_CRITICAL(&docs_lock);
+    index->readers--;
+    const bool expired = !index->readers && !index->attached;
+    portEXIT_CRITICAL(&docs_lock);
+    if (expired) docs_manual_index_free(index);
 }
 
 static void docs_report_progress(solar_os_docs_progress_fn callback,
@@ -174,14 +206,10 @@ static void docs_set_error(const char *message)
     portEXIT_CRITICAL(&docs_lock);
 }
 
-static void docs_set_result(bool available,
-                            bool updating,
-                            const char *manual_version,
-                            const char *revision,
-                            size_t page_count,
-                            const char *error)
+static void docs_store_result_locked(bool available, bool updating, const char *manual_version,
+                                      const char *revision, size_t page_count, const char *error)
 {
-    portENTER_CRITICAL(&docs_lock);
+    docs_generation++;
     docs_status.available = available;
     docs_status.updating = updating;
     strlcpy(docs_status.manual_version,
@@ -194,6 +222,21 @@ static void docs_set_result(bool available,
     strlcpy(docs_status.last_error,
             error != NULL ? error : "",
             sizeof(docs_status.last_error));
+}
+
+static void docs_set_result(bool available, bool updating, const char *manual_version,
+                            const char *revision, size_t page_count, const char *error)
+{
+    portENTER_CRITICAL(&docs_lock);
+    docs_store_result_locked(available, updating, manual_version, revision, page_count, error);
+    portEXIT_CRITICAL(&docs_lock);
+}
+
+static void docs_reject_loaded_page(uint64_t generation)
+{
+    portENTER_CRITICAL(&docs_lock);
+    if (docs_generation == generation && docs_status.available && !docs_status.updating)
+        docs_store_result_locked(false, false, "", "", 0U, "cached documentation integrity check failed");
     portEXIT_CRITICAL(&docs_lock);
 }
 
@@ -585,73 +628,57 @@ static esp_err_t docs_page_metadata(const solar_os_json_value_t *page,
     return ESP_OK;
 }
 
+/* Validate IDs once, then compare the compact sorted set. Repeated indexed
+ * lookups into a linked JSON array made duplicate detection cubic in pages. */
+static int docs_compare_page_ids(const void *first, const void *second)
+{
+    return strcmp(first, second);
+}
+
 static esp_err_t docs_validate_catalog_pages(
     const solar_os_json_value_t *pages,
     size_t page_count,
     bool require_embedded_pages)
 {
+    if (page_count == 0U || page_count > SOLAR_OS_DOCS_PAGE_COUNT_MAX) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    char (*ids)[64] = solar_os_memory_calloc(page_count, sizeof(*ids),
+        SOLAR_OS_MEMORY_EXTERNAL_REQUIRED, "docs.validation");
+    if (ids == NULL) return ESP_ERR_NO_MEM;
+    esp_err_t err = ESP_OK;
     for (size_t i = 0U; i < page_count; i++) {
         const solar_os_json_value_t *page = solar_os_json_array_get(pages, i);
-        char id[64];
         char relative[80];
         char sha[SOLAR_OS_CRYPTO_SHA256_HEX_LEN];
         uint32_t expected_size = 0U;
-        esp_err_t err = docs_page_metadata(page,
-                                           id,
-                                           sizeof(id),
-                                           relative,
-                                           sizeof(relative),
-                                           sha,
-                                           &expected_size);
-        if (err != ESP_OK) {
-            return err;
-        }
+        err = docs_page_metadata(page, ids[i], sizeof(ids[i]), relative,
+                                 sizeof(relative), sha, &expected_size);
+        if (err != ESP_OK) goto done;
         bool applies = false;
         err = docs_catalog_page_applies(page, &applies);
-        if (err != ESP_OK) {
-            return err;
-        }
-        for (size_t previous = 0U; previous < i; previous++) {
-            char previous_id[64];
-            err = solar_os_json_get_path_string(
-                solar_os_json_array_get(pages, previous),
-                "id",
-                previous_id,
-                sizeof(previous_id));
-            if (err != ESP_OK || strcmp(previous_id, id) == 0) {
-                return ESP_ERR_INVALID_RESPONSE;
-            }
+        if (err != ESP_OK) goto done;
+    }
+    qsort(ids, page_count, sizeof(*ids), docs_compare_page_ids);
+    for (size_t i = 1U; i < page_count; i++) {
+        if (strcmp(ids[i - 1U], ids[i]) == 0) {
+            err = ESP_ERR_INVALID_RESPONSE;
+            goto done;
         }
     }
-
     for (size_t topic = 0U;
          require_embedded_pages && topic < solar_os_manual_embedded_count();
          topic++) {
-        const solar_os_manual_page_t *manual =
-            solar_os_manual_embedded_get(topic);
-        bool found = false;
-        for (size_t page_index = 0U;
-             manual != NULL && page_index < page_count;
-             page_index++) {
-            char id[64];
-            const esp_err_t err = solar_os_json_get_path_string(
-                solar_os_json_array_get(pages, page_index),
-                "id",
-                id,
-                sizeof(id));
-            if (err != ESP_OK) {
-                return ESP_ERR_INVALID_RESPONSE;
-            }
-            if (strcmp(id, manual->id) == 0) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            return ESP_ERR_INVALID_RESPONSE;
+        const solar_os_manual_page_t *manual = solar_os_manual_embedded_get(topic);
+        if (manual == NULL || bsearch(manual->id, ids, page_count, sizeof(*ids),
+                                     docs_compare_page_ids) == NULL) {
+            err = ESP_ERR_INVALID_RESPONSE;
+            goto done;
         }
     }
-    return ESP_OK;
+done:
+    solar_os_memory_free(ids);
+    return err;
 }
 
 static esp_err_t docs_manual_copy_string(
@@ -1188,6 +1215,7 @@ esp_err_t solar_os_docs_load_page(const char *id, char **body, size_t *body_len)
     char revision[SOLAR_OS_DOCS_REVISION_MAX];
     portENTER_CRITICAL(&docs_lock);
     const bool available = docs_status.available;
+    const uint64_t generation = docs_generation;
     strlcpy(revision, docs_status.revision, sizeof(revision));
     portEXIT_CRITICAL(&docs_lock);
     if (!available) {
@@ -1253,9 +1281,8 @@ esp_err_t solar_os_docs_load_page(const char *id, char **body, size_t *body_len)
             break;
         }
     }
-    if (err == ESP_OK && !found) {
-        err = ESP_ERR_NOT_FOUND;
-    }
+    const bool absent_from_catalog = err == ESP_OK && !found;
+    if (absent_from_catalog) err = ESP_ERR_NOT_FOUND;
     if (err == ESP_OK) {
         err = docs_join(base, relative, path, sizeof(path));
     }
@@ -1271,13 +1298,8 @@ esp_err_t solar_os_docs_load_page(const char *id, char **body, size_t *body_len)
         *body = data;
         *body_len = data_len;
         data = NULL;
-    } else if (err != ESP_ERR_NO_MEM) {
-        docs_set_result(false,
-                        false,
-                        "",
-                        "",
-                        0U,
-                        "cached documentation integrity check failed");
+    } else if (err != ESP_ERR_NO_MEM && !absent_from_catalog) {
+        docs_reject_loaded_page(generation);
         SOLAR_OS_LOGW(TAG,
                       "cached page '%s' rejected: %s",
                       id,

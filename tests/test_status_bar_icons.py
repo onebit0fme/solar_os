@@ -1,8 +1,11 @@
 from pathlib import Path
 import os
+import re
 import subprocess
 import tempfile
 import unittest
+
+from test_foreground_presenter import production_functions
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +24,37 @@ def function(name):
 
 
 class StatusBarIconsTest(unittest.TestCase):
+    def test_layout_text_fits_with_icons_and_clock(self):
+        component = ROOT / "components/u8g2"
+        cmake = (component / "CMakeLists.txt").read_text().split("\n)", 1)[0]
+        sources = [str(component / name) for name in re.findall(r'"([^"]+\.c)"', cmake)]
+        font = ROOT / "fonts/build/u8g2/u8g2_font_solar_os_default_r_12_tf.c"
+        flags = ["-DSOLAR_OS_TEST_REAL_STATUS_FONT", str(font)] if font.exists() else []
+        with tempfile.TemporaryDirectory() as directory:
+            icons = SOURCE[SOURCE.index("static void terminal_draw_status_slash("):
+                           SOURCE.index("static void terminal_draw_footer(")]
+            checks = production_functions(SOURCE, (
+                "terminal_status_bar_equal", "terminal_render_hash_bytes",
+                "terminal_render_hash_value", "terminal_render_status_hash",
+            ))
+            Path(directory, "status_bar_layout.inc").write_text(icons + checks)
+            binary = Path(directory) / "status-layout"
+            subprocess.run([
+                "cc", "-std=c11", "-O1", "-g", "-fsanitize=address,undefined",
+                "-fno-omit-frame-pointer", "-ffunction-sections", "-fdata-sections",
+                "-include", str(ROOT / "tests/host/compat.h"),
+                "-I" + str(component / "src/clib"), "-I" + directory,
+                "-I" + str(ROOT / "tests/host"), "-I" + str(ROOT / "src"),
+                "-I" + str(ROOT / "include"),
+                "-I" + str(ROOT / "src/services"),
+                str(ROOT / "tests/host/status_bar_layout_test.c"), *sources, *flags,
+                "-Wl,--gc-sections", "-o", str(binary),
+            ], check=True)
+            preview = os.environ.get("SOLAROS_LAYOUT_PREVIEW")
+            if preview:
+                Path(preview).mkdir(parents=True, exist_ok=True)
+            subprocess.run([str(binary), *([preview] if preview else [])], check=True)
+
     def test_production_icon_pixels(self):
         helpers = "\n".join(function(name) for name in (
             "terminal_draw_status_slash", "terminal_draw_diag_down",
@@ -34,21 +68,21 @@ class StatusBarIconsTest(unittest.TestCase):
 #include <string.h>
 typedef unsigned u8g2_uint_t;
 typedef struct { unsigned char pixels[16][24]; } u8g2_t;
-static void u8g2_DrawPixel(u8g2_t *u, unsigned x, unsigned y) {
+static void solar_os_canvas_pixel(u8g2_t *u, unsigned x, unsigned y) {
     assert(x < 24 && y < 16); u->pixels[y][x] = 1;
 }
-static void u8g2_DrawHLine(u8g2_t *u, unsigned x, unsigned y, unsigned n) {
-    for (unsigned i=0; i<n; ++i) u8g2_DrawPixel(u,x+i,y);
+static void solar_os_canvas_hline(u8g2_t *u, unsigned x, unsigned y, unsigned n) {
+    for (unsigned i=0; i<n; ++i) solar_os_canvas_pixel(u,x+i,y);
 }
-static void u8g2_DrawVLine(u8g2_t *u, unsigned x, unsigned y, unsigned n) {
-    for (unsigned i=0; i<n; ++i) u8g2_DrawPixel(u,x,y+i);
+static void solar_os_canvas_vline(u8g2_t *u, unsigned x, unsigned y, unsigned n) {
+    for (unsigned i=0; i<n; ++i) solar_os_canvas_pixel(u,x,y+i);
 }
-static void u8g2_DrawFrame(u8g2_t *u, unsigned x, unsigned y, unsigned w, unsigned h) {
-    u8g2_DrawHLine(u,x,y,w); u8g2_DrawHLine(u,x,y+h-1,w);
-    u8g2_DrawVLine(u,x,y,h); u8g2_DrawVLine(u,x+w-1,y,h);
+static void solar_os_canvas_frame(u8g2_t *u, unsigned x, unsigned y, unsigned w, unsigned h) {
+    solar_os_canvas_hline(u,x,y,w); solar_os_canvas_hline(u,x,y+h-1,w);
+    solar_os_canvas_vline(u,x,y,h); solar_os_canvas_vline(u,x+w-1,y,h);
 }
-static void u8g2_DrawBox(u8g2_t *u, unsigned x, unsigned y, unsigned w, unsigned h) {
-    for (unsigned i=0; i<h; ++i) u8g2_DrawHLine(u,x,y+i,w);
+static void solar_os_canvas_box(u8g2_t *u, unsigned x, unsigned y, unsigned w, unsigned h) {
+    for (unsigned i=0; i<h; ++i) solar_os_canvas_hline(u,x,y+i,w);
 }
 ''' + helpers + r'''
 int main(void) {

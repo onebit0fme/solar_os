@@ -6,6 +6,7 @@ import tomllib
 import unittest
 
 from tests.test_foreground_presenter import production_functions
+from tests.test_keyboard_layouts import write_keyboard_layouts
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -87,6 +88,7 @@ int main(void) {
                 "-fsanitize=address,undefined", f'-DTOUCH_ROTATION={touch["bindings"]["rotation"]}',
                 f'-DTOUCH_SWAP_XY={touch["bindings"].get("swap_xy", 0)}',
                 "-I", str(ROOT / "tests/host"), "-I", str(ROOT / "src/services"),
+                "-I", str(ROOT / "include"),
                 "-I", str(ROOT / "src/drivers"), str(path), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
@@ -146,6 +148,7 @@ int main(void) {
                 '#define SOLAR_OS_BOARD_PIN_APP_EXIT 6\n#define SOLAR_OS_BOARD_BUTTONS ' + definitions + '\n')
             path, binary = Path(tmp, "buttons.c"), Path(tmp, "buttons")
             path.write_text(source)
+            write_keyboard_layouts(tmp)
             subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
                 "-include", str(ROOT / "tests/host/compat.h"), "-I", tmp,
                 "-I", str(ROOT / "tests/host/gpio_controller_stubs"), "-I", str(ROOT / "tests/host"),
@@ -339,7 +342,7 @@ esp_err_t solar_os_bus_i2c_receive(const char *, uint8_t, uint8_t *, size_t);
 typedef int gpio_num_t;
 #define GPIO_MODE_OUTPUT 1
 static int calls, fail_at = -1;
-static const int expected_pins[] = {45, 46, 47, 10, 42, 38, 39};
+static const int expected_pins[] = {45, 46, 47, 10, 42, 17, 41, 38, 39};
 static esp_err_t record(int operation, int pin) {
     assert(operation == calls % 5);
     assert(pin == expected_pins[calls / 5]);

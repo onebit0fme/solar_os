@@ -2,6 +2,29 @@
 
 #include <string.h>
 
+#include "solar_os_audio_output.h"
+
+void solar_os_audio_s16_boost(const void *input, void *output, size_t sample_count)
+{
+    const uint8_t *source = input;
+    uint8_t *target = output;
+    for (size_t i = 0; i < sample_count; i++, source += 2U, target += 2U) {
+        int32_t sample = (int32_t)source[0] | ((int32_t)source[1] << 8);
+        if (sample > INT16_MAX) {
+            sample -= UINT16_MAX + 1;
+        }
+        sample *= 2;
+        if (sample > INT16_MAX) {
+            sample = INT16_MAX;
+        } else if (sample < INT16_MIN) {
+            sample = INT16_MIN;
+        }
+        const uint16_t encoded = (uint16_t)sample;
+        target[0] = (uint8_t)encoded;
+        target[1] = (uint8_t)(encoded >> 8);
+    }
+}
+
 static int16_t audio_pcm_lerp_i16(int16_t a, int16_t b, uint32_t fraction_q16)
 {
     const int32_t delta = (int32_t)b - (int32_t)a;
@@ -40,6 +63,14 @@ esp_err_t solar_os_audio_s16_convert(
         output_capacity_samples < target->channels) {
         return ESP_ERR_INVALID_ARG;
     }
+
+    if (input_frames > SIZE_MAX / sizeof(*input) / source->channels)
+        return ESP_ERR_INVALID_SIZE;
+#if SIZE_MAX > UINT32_MAX
+    /* Leave space for one final phase increment before crossing the limit. */
+    if (input_frames > (UINT64_MAX >> 16) - UINT32_MAX)
+        return ESP_ERR_INVALID_SIZE;
+#endif
 
     if (converter->sample_rate != source->sample_rate ||
         converter->channels != source->channels) {
@@ -113,5 +144,5 @@ esp_err_t solar_os_audio_s16_convert(
     *source_done = phase >= limit;
     converter->phase_q16 = *source_done ? phase - limit : phase;
     *output_samples = produced;
-    return produced > 0U ? ESP_OK : ESP_ERR_INVALID_SIZE;
+    return ESP_OK;
 }

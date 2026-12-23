@@ -4,6 +4,8 @@ import tempfile
 import tomllib
 import unittest
 
+from tests.test_keyboard_layouts import write_keyboard_layouts
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -16,10 +18,12 @@ class TrackballTest(unittest.TestCase):
                 '#include "solar_os_input_composition.h"\n'
                 '#define SOLAR_OS_BOARD_INPUT_CHORDS ' +
                 board["defines"]["SOLAR_OS_BOARD_INPUT_CHORDS"] + '\n')
+            write_keyboard_layouts(tmp)
             binary = Path(tmp, "trackball")
             subprocess.run([
                 "cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                "-DCONFIG_PM_SLP_DISABLE_GPIO=1",
                 "-include", str(ROOT / "tests/host/compat.h"),
                 "-I", tmp, "-I", str(ROOT / "tests/host/gpio_controller_stubs"),
                 "-I", str(ROOT / "tests/host"), "-I", str(ROOT / "src"),

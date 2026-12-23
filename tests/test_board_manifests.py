@@ -60,6 +60,33 @@ class BoardManifestTest(unittest.TestCase):
         self.assertIn('.role = "debounce-ms", .value = 15', header)
         self.assertIn("expansion_gpio_matrix", required_packages(board, self.drivers))
 
+    def test_qemu_native_input_keeps_the_uarts_for_console_use(self):
+        board = load_board_manifest(self.manifest_dir / "qemu_esp32s3_rgb.toml", self.manifest_dir)
+        validate_board(board, self.drivers)
+        self.assertEqual(board["defines"]["SOLAR_OS_BOARD_DEFAULT_PORT_SHELL"], '"uart0"')
+        self.assertEqual(board["runtime"]["uart_ports"], ["UART_NUM_1", "UART_NUM_2"])
+        self.assertEqual({d["driver"] for d in board["devices"]}, {"qemu-rgb", "qemu-eth", "qemu-input", "qemu-audio"})
+        self.assertEqual([b["name"] for b in board["buses"] if b["protocol"] == "uart"], ["uart0"])
+        self.assertIn("driver_input_qemu", required_packages(board, self.drivers))
+        for pin in board["pins"]:
+            if pin["gpio"] in (17, 18): self.assertEqual(pin["policy"], "free")
+
+    def test_qemu_display_profiles_have_native_geometry_and_separate_drivers(self):
+        for profile, driver, width, height in (
+            ("qemu_esp32s3_rgb", "qemu-rgb", "480", "320"),
+            ("qemu_esp32s3_mono", "qemu-mono", "300", "400"),
+            ("qemu_esp32s3_mono_120x32", "qemu-mono", "120", "32"),
+        ):
+            with self.subTest(profile=profile):
+                board = load_board_manifest(self.manifest_dir / f"{profile}.toml", self.manifest_dir)
+                validate_board(board, self.drivers)
+                self.assertEqual(board["defines"]["SOLAR_OS_BOARD_DISPLAY_WIDTH"], width)
+                self.assertEqual(board["defines"]["SOLAR_OS_BOARD_DISPLAY_HEIGHT"], height)
+                self.assertEqual({d["driver"] for d in board["devices"]},
+                                 {driver, "qemu-input", "qemu-eth", "qemu-audio"})
+                self.assertIn("driver_input_qemu", required_packages(board, self.drivers))
+                self.assertEqual(board["defines"]["SOLAR_OS_BOARD_DEFAULT_PORT_SHELL"], '"uart0"')
+
     def test_gc9a01_round_panel_as_primary_display(self) -> None:
         driver = self.drivers["gc9a01"]
         self.assertEqual(driver.targets, ("esp32", "esp32s3"))
@@ -88,6 +115,59 @@ class BoardManifestTest(unittest.TestCase):
         board["devices"][0]["bindings"]["clock"] = 40001
         with self.assertRaises(ManifestError):
             validate_board(board, self.drivers)
+
+    def test_ili9488_profile_can_supply_a_primary_display(self) -> None:
+        driver = self.drivers["ili9488"]
+        self.assertEqual(driver.targets, ("esp32", "esp32s3"))
+        self.assertTrue((ROOT / "boards/drivers" / f"{driver.board_driver}.cmake").is_file())
+        base = load_board_manifest(self.manifest_dir / "waveshare_esp32_s3_sim7670g_4g.toml", self.manifest_dir)
+        profile = profile_from_expansion({
+            "schema": 1, "base": {"board": base["board"]["id"]},
+            "buses": [{"name": "spi0", "protocol": "spi", "sharing": "shared",
+                       "host": "SPI2_HOST", "sclk": 7, "mosi": 8, "miso": 3,
+                       "cs": [9], "max_transfer_size": 4096}],
+            "devices": [{"name": "lcd0", "driver": "ili9488", "detachable": True,
+                         "bindings": {"spi": "spi0", "cs": 9, "dc": 10, "reset": 11}}],
+        }, base, self.drivers, "test_ili9488", "ILI9488 TFT", "Custom", "Module")
+        board = merge_board_overlay(base, profile)
+        validate_board(board, self.drivers)
+        header = generate_header(board, self.drivers)
+        self.assertIn('#define SOLAR_OS_BOARD_DISPLAY_CONTROLLER "ILI9488"', header)
+        self.assertIn("#define SOLAR_OS_BOARD_DISPLAY_WIDTH 480", header)
+        self.assertIn("#define SOLAR_OS_BOARD_DISPLAY_HEIGHT 320", header)
+        self.assertIn("#define SOLAR_OS_BOARD_DISPLAY_NATIVE_WIDTH 320", header)
+        self.assertIn("#define SOLAR_OS_BOARD_DISPLAY_U8G2_ROTATION U8G2_R1", header)
+        self.assertIn("driver_display_ili9488", required_packages(board, self.drivers))
+
+    def test_xpt2046_profile_keeps_display_and_touch_separate(self) -> None:
+        driver = self.drivers["xpt2046"]
+        self.assertEqual(driver.targets, ("esp32", "esp32s3"))
+        self.assertEqual(driver.package, "driver_xpt2046")
+        self.assertTrue((ROOT / "boards/drivers" / f"{driver.board_driver}.cmake").is_file())
+        base = load_board_manifest(self.manifest_dir / "waveshare_esp32_s3_sim7670g_4g.toml", self.manifest_dir)
+        export = {
+            "schema": 1, "base": {"board": base["board"]["id"]},
+            "buses": [{"name": "spi0", "protocol": "spi", "sharing": "shared",
+                       "host": "SPI2_HOST", "sclk": 7, "mosi": 8, "miso": 3,
+                       "cs": [9, 12], "max_transfer_size": 4096}],
+            "devices": [
+                {"name": "lcd0", "driver": "ili9488", "detachable": True,
+                 "bindings": {"spi": "spi0", "cs": 9, "dc": 10, "reset": 11}},
+                {"name": "touch0", "driver": "xpt2046", "detachable": True,
+                 "bindings": {"spi": "spi0", "cs": 12, "irq": 13, "display": "lcd0", "clock": 1000}},
+            ],
+        }
+        profile = profile_from_expansion(export, base, self.drivers, "test_touch", "SPI touch", "Custom", "Module")
+        board = merge_board_overlay(base, profile)
+        validate_board(board, self.drivers)
+        header = generate_header(board, self.drivers)
+        self.assertIn('SOLAR_OS_EXPANSION_BINDING_DISPLAY_TARGET, .role = "display", .target = "lcd0"', header)
+        self.assertIn("driver_xpt2046", required_packages(board, self.drivers))
+        board["devices"][1]["bindings"]["clock"] = 2001
+        with self.assertRaises(ManifestError): validate_board(board, self.drivers)
+        board["devices"][1]["bindings"]["clock"] = 1000
+        board["devices"][1]["bindings"]["display"] = "display_name_too_long"
+        with self.assertRaises(ManifestError): validate_board(board, self.drivers)
 
     def test_ssd1680_catalog_has_an_optional_default_panel(self) -> None:
         driver = self.drivers["ssd1680"]
@@ -419,7 +499,22 @@ class BoardManifestTest(unittest.TestCase):
         self.assertEqual(keyboard["bindings"]["backlight"], 46)
         self.assertIn('.driver = "lilygo-pager-keyboard"', generate_header(pager, self.drivers))
 
-    def test_4g_epaper_initializes_tab5_on_board_bus(self) -> None:
+    def test_solar_synth_has_two_rotaries_and_two_push_buttons(self) -> None:
+        board = load_board_manifest(self.manifest_dir / "solar_synth.toml", self.manifest_dir)
+        validate_board(board, self.drivers)
+        wheels = {device["name"]: device["bindings"] for device in board["devices"]
+                  if device["driver"] == "rotary-encoder"}
+        self.assertEqual(wheels, {
+            "wheel0": {"a": 1, "b": 47},
+            "wheel1": {"a": 39, "b": 40, "horizontal": 1},
+        })
+        self.assertIn("rotary_encoder", required_packages(board, self.drivers))
+        buttons = board["defines"]["SOLAR_OS_BOARD_BUTTONS"]
+        self.assertEqual(buttons.count(".pin = "), 2)
+        self.assertIn('.pin = GPIO_NUM_41, .name = "ENTER",  .key = SOLAR_OS_KEY_ENTER', buttons)
+        self.assertIn(r'''.pin = GPIO_NUM_42, .name = "ESCAPE", .key = '\t',''', buttons)
+
+    def test_4g_epaper_uses_fixed_rotary_and_fastwave(self) -> None:
         board = load_board_manifest(
             self.manifest_dir / "waveshare_esp32_s3_sim7670g_4g_epaper.toml",
             self.manifest_dir)
@@ -427,9 +522,24 @@ class BoardManifestTest(unittest.TestCase):
                         if device["name"] == "keyboard0")
         self.assertEqual(keyboard["driver"], "tab5-keyboard")
         self.assertEqual(keyboard["bindings"],
-                         {"i2c": "i2c0", "addr": 0x6d, "irq": 41})
+                         {"i2c": "i2c0", "addr": 0x6d, "irq": 14})
+        display = next(device for device in board["devices"] if device["name"] == "display0")
+        self.assertEqual(display["bindings"]["startup-pulse"], 1)
+        rotary = next(device for device in board["devices"] if device["name"] == "wheel0")
+        self.assertEqual(rotary["driver"], "rotary-encoder")
+        self.assertEqual(rotary["bindings"], {"a": 41, "b": 40})
+        defines = board["defines"]
+        self.assertEqual(defines["SOLAR_OS_BOARD_PIN_KEY"], "GPIO_NUM_39")
+        self.assertEqual(defines["SOLAR_OS_BOARD_PIN_KEY_WAKE"], "GPIO_NUM_0")
+        self.assertEqual(defines["SOLAR_OS_BOARD_KEY_ACTIVE_LEVEL"], "0")
+        self.assertEqual(defines["SOLAR_OS_BOARD_KEY_PULL_UP"], "1")
+        self.assertNotIn("SOLAR_OS_BOARD_BUTTONS", defines)
+        pins = {pin["gpio"]: pin for pin in board["pins"]}
+        for gpio in (14, 39, 40, 41):
+            self.assertEqual(pins[gpio]["policy"], "fixed")
+            self.assertFalse(pins[gpio]["user"])
         self.assertIn("expansion_tab5_keyboard", required_packages(board, self.drivers))
-        self.assertEqual(next(pin for pin in board["pins"] if pin["gpio"] == 40)["policy"], "free")
+        self.assertIn("rotary_encoder", required_packages(board, self.drivers))
         self.assertNotIn("expansion_cardkb", required_packages(board, self.drivers))
         validate_board(board, self.drivers)
 
@@ -483,6 +593,31 @@ class BoardManifestTest(unittest.TestCase):
         })
         self.assertIn('.driver = "esp32-camera", .name = "camera0"',
                       generate_header(board, self.drivers))
+
+    def test_waveshare_s3_cam_revision_11_pin_contract(self) -> None:
+        board = load_board_manifest(self.manifest_dir / "waveshare_esp32_s3_cam.toml",
+                                    self.manifest_dir)
+        validate_board(board, self.drivers)
+        self.assertIn("cdc", board["build"]["capabilities"])
+        self.assertNotIn("uart", board["build"]["capabilities"])
+        self.assertNotIn("display", board["build"]["capabilities"])
+        self.assertEqual(board["build"]["psram_bytes"], 8 * 1024 * 1024)
+        self.assertEqual((board["buses"][0]["scl"], board["buses"][0]["sda"]), (7, 8))
+        devices = {device["name"]: device for device in board["devices"]}
+        self.assertEqual(devices["gpiox0"]["bindings"],
+                         {"i2c": "i2c0", "addr": 0x24, "output": 0x67, "direction": 0x77})
+        self.assertEqual(devices["storage0"]["bindings"], {"clk": 16, "cmd": 43, "d0": 44})
+        self.assertEqual(devices["camera0"]["bindings"], {
+            "i2c": "i2c0", "d0": 45, "d1": 47, "d2": 48, "d3": 46, "d4": 42,
+            "d5": 40, "d6": 39, "d7": 21, "vsync": 17, "href": 18, "pclk": 41, "xclk": 38,
+        })
+        self.assertEqual(devices["audio0"]["bindings"], {
+            "i2c": "i2c0", "i2s": 0, "mclk": 10, "bck": 11, "ws": 12,
+            "din": 13, "dout": 14, "pa_line": "gpiox0:4",
+        })
+        self.assertLessEqual({"expansion_ch32v003", "expansion_sdmmc", "driver_camera_esp32",
+                              "driver_audio_es8311_codecs"},
+                             set(required_packages(board, self.drivers)))
 
     def test_camera_accepts_named_board_bus_and_rejects_mixed_control_bindings(self) -> None:
         board = load_board_manifest(self.manifest_dir / "goouuu_esp32_s3cam.toml",
@@ -802,6 +937,7 @@ bindings = { gpio = 7 }
             1,
         )[1].split("#define SOLAR_OS_BOARD_CONNECTOR_LAYOUT_TITLE", 1)[0]
         self.assertNotIn("}}}},", device_section)
+        self.assertEqual(device_section.count(".bindings = (const solar_os_expansion_binding_t[])"), 3)
         self.assertIn("storage_expansion.cmake", cmake)
         self.assertIn("expansion_sdspi", required_packages(board, self.drivers))
 
@@ -1056,10 +1192,10 @@ bindings = { gpio = 7 }
         buses = {bus["name"]: bus for bus in board["buses"]}
         self.assertNotIn("uart1", buses)
         self.assertEqual(buses["uart0"]["port"], "UART_NUM_1")
-        self.assertEqual(buses["uart0"]["baud_rate"], "9600")
+        self.assertEqual(buses["uart0"]["baud_rate"], "38400")
         gnss = next(device for device in board["devices"] if device["name"] == "gnss0")
         self.assertEqual(gnss["driver"], "nmea")
-        self.assertEqual(gnss["bindings"], {"uart": "uart0", "alt_baud": 38400})
+        self.assertEqual(gnss["bindings"], {"uart": "uart0", "alt_baud": 9600})
         self.assertTrue(gnss["detachable"])
         self.assertEqual({pin["connector"] for pin in board["connectors"]}, {"GROVE"})
         self.assertEqual(
@@ -1068,6 +1204,10 @@ bindings = { gpio = 7 }
         )
         self.assertEqual({pin["kind"] for pin in board["connectors"]},
                          {"gpio", "power", "ground"})
+        self.assertEqual(
+            {pin["gpio"]: pin["policy"] for pin in board["pins"] if pin.get("expansion")},
+            {43: "releasable", 44: "releasable"},
+        )
         self.assertFalse(any(device.get("detachable", False)
                              for device in board["devices"] if device["name"] not in ("gnss0", "trackball0")))
 
@@ -1093,6 +1233,9 @@ bindings = { gpio = 7 }
             header,
         )
         self.assertIn(".config.uart = {.port = UART_NUM_1", header)
+        for gpio in (43, 44):
+            self.assertIn(f".pin = {gpio}, .policy = SOLAR_OS_PIN_POLICY_RELEASABLE", header)
+        self.assertIn('#define SOLAR_OS_BOARD_EXPANSION_GPIO_LIST "43 44"', header)
         self.assertIn(
             '.driver = "nmea", .name = "gnss0"',
             header,
@@ -1222,8 +1365,10 @@ bindings = { gpio = 7 }
             {gpio for gpio, pin in pins.items() if pin["policy"] == "free"},
             {4, 8, 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 47, 48},
         )
-        for gpio in (1, 2, 3, 19, 20, 35, 36, 37, 46):
+        for gpio in (1, 2, 3, 35, 36, 37, 46):
             self.assertEqual(pins[gpio]["policy"], "fixed")
+        for gpio in (19, 20):
+            self.assertEqual(pins[gpio]["policy"], "releasable")
 
         buses = {bus["name"]: bus for bus in board["buses"]}
         self.assertEqual(

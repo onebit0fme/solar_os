@@ -15,6 +15,9 @@
 #include "flash_storage.h"
 #include "solar_os_board_caps.h"
 #include "solar_os_config.h"
+#if SOLAR_OS_PACKAGE_DRIVER_STORAGE_QEMU_HOST
+#include "solar_os_qemu_hostfs.h"
+#endif
 #if SOLAR_OS_PACKAGE_SERVICE_USB_STORAGE
 #include "solar_os_usb_storage.h"
 #endif
@@ -135,6 +138,11 @@ static esp_err_t storage_flash_get_usage(solar_os_storage_usage_t *usage)
 
 esp_err_t solar_os_storage_init(void)
 {
+#if SOLAR_OS_PACKAGE_DRIVER_STORAGE_QEMU_HOST
+    const esp_err_t host_err = solar_os_qemu_hostfs_mount();
+    if (host_err != ESP_OK && host_err != ESP_ERR_NOT_SUPPORTED)
+        ESP_LOGW(TAG, "host storage unavailable: %s", esp_err_to_name(host_err));
+#endif
 #if SOLAR_OS_PACKAGE_SERVICE_USB_STORAGE
     const esp_err_t usb_err = solar_os_usb_storage_init();
     if (usb_err != ESP_OK) return usb_err;
@@ -200,6 +208,13 @@ esp_err_t solar_os_storage_mount(void)
 
 static esp_err_t storage_mount_volume_locked(const char *name, const char *mount_point)
 {
+#if SOLAR_OS_PACKAGE_DRIVER_STORAGE_QEMU_HOST
+    if (name && (!strcmp(name, "host") || !strcmp(name, SOLAR_OS_QEMU_HOSTFS_MOUNT))) {
+        if (mount_point && mount_point[0] && strcmp(mount_point, SOLAR_OS_QEMU_HOSTFS_MOUNT))
+            return ESP_ERR_INVALID_ARG;
+        return solar_os_qemu_hostfs_mount();
+    }
+#endif
 #if SOLAR_OS_PACKAGE_SERVICE_USB_STORAGE
     if (name && !strcmp(name, "usb0")) {
         if (mount_point && mount_point[0] && strcmp(mount_point, SOLAR_OS_USB_STORAGE_MOUNT_POINT))
@@ -280,6 +295,10 @@ static esp_err_t storage_unmount_volume_locked(const char *target)
 #if SOLAR_OS_PACKAGE_SERVICE_USB_STORAGE
     if (!strcmp(target, "usb0") || !strcmp(target, SOLAR_OS_USB_STORAGE_MOUNT_POINT))
         return solar_os_usb_storage_unmount();
+#endif
+#if SOLAR_OS_PACKAGE_DRIVER_STORAGE_QEMU_HOST
+    if (!strcmp(target, "host") || !strcmp(target, SOLAR_OS_QEMU_HOSTFS_MOUNT))
+        return solar_os_qemu_hostfs_unmount();
 #endif
     if (target != NULL &&
         (strcmp(target, "flash") == 0 ||
@@ -483,6 +502,10 @@ esp_err_t solar_os_storage_get_usage_for_path(const char *path, solar_os_storage
     if (path_is_on_mount(path, SOLAR_OS_USB_STORAGE_MOUNT_POINT))
         return solar_os_usb_storage_get_usage(usage);
 #endif
+#if SOLAR_OS_PACKAGE_DRIVER_STORAGE_QEMU_HOST
+    if (path_is_on_mount(path, SOLAR_OS_QEMU_HOSTFS_MOUNT))
+        return solar_os_qemu_hostfs_get_usage(usage);
+#endif
     if (storage_flash_path_matches(path)) {
         return flash_storage_is_mounted() ? storage_flash_get_usage(usage) : ESP_ERR_INVALID_STATE;
     }
@@ -681,6 +704,9 @@ static bool storage_block_mount_point_seen(const char *mount_point)
 size_t solar_os_storage_mount_count(void)
 {
     size_t count = 0;
+#if SOLAR_OS_PACKAGE_DRIVER_STORAGE_QEMU_HOST
+    if (solar_os_qemu_hostfs_is_mounted()) count++;
+#endif
 #if SOLAR_OS_PACKAGE_SERVICE_USB_STORAGE
     solar_os_storage_block_t usb;
     if (solar_os_usb_storage_get_block(&usb) && usb.mounted) count++;
@@ -753,6 +779,18 @@ bool solar_os_storage_get_mount(size_t index, solar_os_storage_mount_info_t *mou
         index--;
     }
 
+#if SOLAR_OS_PACKAGE_DRIVER_STORAGE_QEMU_HOST
+    if (solar_os_qemu_hostfs_is_mounted()) {
+        if (!index) {
+            memset(mount, 0, sizeof(*mount));
+            mount->type = SOLAR_OS_STORAGE_MOUNT_HOST;
+            strlcpy(mount->name, "host", sizeof(mount->name));
+            strlcpy(mount->mount_point, SOLAR_OS_QEMU_HOSTFS_MOUNT, sizeof(mount->mount_point));
+            return true;
+        }
+        index--;
+    }
+#endif
     solar_os_ramfs_info_t ramfs;
 #if SOLAR_OS_PACKAGE_SERVICE_USB_STORAGE
     solar_os_storage_block_t usb;
@@ -810,12 +848,20 @@ esp_err_t solar_os_storage_path_mount_point(const char *path,
 #endif
     char best_mount[SOLAR_OS_STORAGE_MOUNT_POINT_MAX] = {0};
     size_t best_len = 0;
+#if SOLAR_OS_PACKAGE_DRIVER_STORAGE_QEMU_HOST
+    if (path_is_on_mount(path, SOLAR_OS_QEMU_HOSTFS_MOUNT)) {
+        if (!solar_os_qemu_hostfs_is_mounted()) return ESP_ERR_NOT_FOUND;
+        strlcpy(best_mount, SOLAR_OS_QEMU_HOSTFS_MOUNT, sizeof(best_mount));
+        best_len = strlen(best_mount);
+    }
+#endif
     char ramfs_mount[SOLAR_OS_RAMFS_MOUNT_POINT_MAX];
     if (solar_os_ramfs_path_mount_point(path, ramfs_mount, sizeof(ramfs_mount)) == ESP_OK) {
-        best_len = strlen(ramfs_mount);
-        if (strlcpy(best_mount, ramfs_mount, sizeof(best_mount)) >= sizeof(best_mount)) {
+        if (strlen(ramfs_mount) > best_len &&
+            strlcpy(best_mount, ramfs_mount, sizeof(best_mount)) >= sizeof(best_mount)) {
             return ESP_ERR_INVALID_SIZE;
         }
+        best_len = strlen(best_mount);
     }
 
     const char *default_mount = solar_os_storage_sd_mount_point();
@@ -1368,23 +1414,25 @@ esp_err_t solar_os_storage_replace_files(
         errno = EINVAL;
         return ESP_ERR_INVALID_ARG;
     }
-    const char *paths[SOLAR_OS_STORAGE_REPLACE_MAX * 3U];
-    size_t path_count = 0U;
     for (size_t i = 0; i < count; i++) {
         const char *member[] = {items[i].staged_path, items[i].active_path, items[i].backup_path};
         for (size_t p = 0; p < 3U; p++) {
             if (member[p] == NULL || member[p][0] == '\0') {
                 errno = EINVAL; return ESP_ERR_INVALID_ARG;
             }
-            for (size_t prior = 0; prior < path_count; prior++) {
-                if (strcmp(member[p], paths[prior]) == 0) {
-                    errno = EINVAL; return ESP_ERR_INVALID_ARG;
+            for (size_t prior = 0; prior <= i; prior++) {
+                const char *previous[] = {items[prior].staged_path,
+                    items[prior].active_path, items[prior].backup_path};
+                const size_t members = prior < i ? 3U : p;
+                for (size_t q = 0; q < members; q++) {
+                    if (strcmp(member[p], previous[q]) == 0) {
+                        errno = EINVAL; return ESP_ERR_INVALID_ARG;
+                    }
                 }
             }
             if (solar_os_disk_image_path_busy(member[p])) {
                 errno = EBUSY; return ESP_ERR_INVALID_STATE;
             }
-            paths[path_count++] = member[p];
             struct stat info;
             if (stat(member[p], &info) == 0) {
                 if (!S_ISREG(info.st_mode)) { errno = EINVAL; return ESP_ERR_INVALID_ARG; }
@@ -1393,8 +1441,10 @@ esp_err_t solar_os_storage_replace_files(
             } else if (errno != ENOENT) return ESP_FAIL;
         }
     }
-    bool backed_up[SOLAR_OS_STORAGE_REPLACE_MAX] = {0};
-    bool published[SOLAR_OS_STORAGE_REPLACE_MAX] = {0};
+    /* Two bits per file keep transaction state bounded without a large stack
+     * path array or an allocation during recovery. */
+    uint32_t backed_up[(SOLAR_OS_STORAGE_REPLACE_MAX + 31U) / 32U] = {0};
+    uint32_t published[(SOLAR_OS_STORAGE_REPLACE_MAX + 31U) / 32U] = {0};
     /* A failed rollback can still change the namespace. */
     solar_os_storage_notify_changed();
     for (size_t i = 0; i < count; i++) {
@@ -1413,15 +1463,15 @@ esp_err_t solar_os_storage_replace_files(
         if (backup && remove(item->backup_path) != 0) goto rollback;
         if (active) {
             if (rename(item->active_path, item->backup_path) != 0) goto rollback;
-            backed_up[i] = true;
+            backed_up[i / 32U] |= 1U << (i % 32U);
         }
     }
     for (size_t i = 0; i < count; i++) {
         if (rename(items[i].staged_path, items[i].active_path) != 0) goto rollback;
-        published[i] = true;
+        published[i / 32U] |= 1U << (i % 32U);
     }
     for (size_t i = 0; i < count; i++) {
-        if (backed_up[i] && remove(items[i].backup_path) != 0)
+        if ((backed_up[i / 32U] & (1U << (i % 32U))) && remove(items[i].backup_path) != 0)
             ESP_LOGW(TAG, "stale replacement backup remains: %s", items[i].backup_path);
     }
     solar_os_storage_notify_changed();
@@ -1432,11 +1482,11 @@ rollback:;
     for (size_t i = count; i > 0U; i--) {
         const size_t index = i - 1U;
         const solar_os_storage_replacement_t *item = &items[index];
-        if (published[index] && remove(item->active_path) != 0) {
+        if ((published[index / 32U] & (1U << (index % 32U))) && remove(item->active_path) != 0) {
             ESP_LOGW(TAG, "replacement cleanup failed: %s", item->active_path);
             continue;
         }
-        if (backed_up[index] && rename(item->backup_path, item->active_path) != 0)
+        if ((backed_up[index / 32U] & (1U << (index % 32U))) && rename(item->backup_path, item->active_path) != 0)
             ESP_LOGW(TAG, "file replacement rollback failed: %s", item->active_path);
     }
     solar_os_storage_notify_changed();

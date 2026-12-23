@@ -1,4 +1,5 @@
 #include "usb_host_port.h"
+#include "usb_phy_port.h"
 
 #include <stdatomic.h>
 #include <string.h>
@@ -326,6 +327,9 @@ esp_err_t usb_host_port_start(usb_host_port_callback_t callback)
 {
     if (callback == NULL) return ESP_ERR_INVALID_ARG;
     if (host_installed) return ESP_ERR_INVALID_STATE;
+    /* Drop the preceding GPIO/ADC mux and pulls before the PHY takes over. */
+    const esp_err_t pins_ret = usb_phy_port_release_pins();
+    if (pins_ret != ESP_OK) return pins_ret;
     if (solar_os_mutex_get_dynamic(&guard) == NULL) return ESP_ERR_NO_MEM;
     connections = solar_os_queue_create(16, sizeof(hid_host_device_handle_t));
     if (connections == NULL) return ESP_ERR_NO_MEM;
@@ -383,13 +387,24 @@ esp_err_t usb_host_port_enable(void)
     return ret;
 }
 
-size_t usb_host_port_interfaces(usb_host_port_interface_t *out, size_t capacity)
+size_t usb_host_port_interfaces(solar_os_usb_interface_status_t *out, size_t capacity)
 {
+    _Static_assert(SOLAR_OS_USB_HID_KEYBOARD == SOLAR_OS_NATIVE_USB_HID_KEYBOARD, "USB keyboard protocol");
+    _Static_assert(SOLAR_OS_USB_HID_MOUSE == SOLAR_OS_NATIVE_USB_HID_MOUSE, "USB mouse protocol");
+    _Static_assert(SOLAR_OS_USB_HID_JOYSTICK == SOLAR_OS_NATIVE_USB_HID_JOYSTICK, "USB joystick protocol");
     if (guard == NULL || out == NULL) return 0;
     size_t count = 0;
     lock();
     for (size_t i = 0; i < USB_HOST_PORT_INTERFACE_MAX && count < capacity; i++) {
-        if (interfaces[i].handle != NULL) out[count++] = interfaces[i].info;
+        if (interfaces[i].handle == NULL) continue;
+        const usb_host_port_interface_t *info = &interfaces[i].info;
+        out[count++] = (solar_os_usb_interface_status_t){
+            .slot = info->slot, .address = info->address, .interface = info->interface,
+            .protocol = info->protocol, .vendor_id = info->vendor_id, .product_id = info->product_id,
+            .report_protocol = info->report_protocol, .ready = info->ready,
+            .protocol_error = info->protocol_error, .idle_error = info->idle_error,
+            .last_error = info->last_error, .reports = info->reports, .errors = info->errors,
+        };
     }
     unlock();
     return count;

@@ -41,10 +41,11 @@ Lua, package, and workflow documentation. Edit the topic in `doc/manual/`;
 do not maintain a separate device or website copy.
 
 Firmware includes a searchable topic directory and a small setup and recovery
-guide. On devices with Wi-Fi, PSRAM, and SD storage, run `help update` to install
-the signed full manual for the running version. Its guides and scripting API
-references remain available offline while the SD card is mounted. See
-[Browsing and refreshing documentation](doc/manual/help.md) for setup.
+guide. On devices with a network connection, PSRAM, and SD storage, run
+`help update` to install the signed full manual for the running version. Its
+guides and scripting API references remain available offline while the SD card
+is mounted. See [Browsing and refreshing documentation](doc/manual/help.md)
+for setup.
 
 ## Project version control
 
@@ -54,6 +55,15 @@ Public repositories can be cloned over HTTPS without signing in; authenticated
 fetch and push use the device's SSH key. Git is included in the full flavor on
 boards with Wi-Fi and PSRAM. See [Git version control](doc/manual/git.md) for
 setup and workflows.
+
+## C development on the device
+
+The `full` flavor includes the `cc` command and TinyCC compiler on ESP32-S3
+boards with PSRAM. Compile a source file with `cc hello.c -o hello.elf`, then
+run it with `load hello.elf`. Other builds can enable the `cc` firmware group
+or install it with `pkg install cc`. See
+[C development](doc/manual/c.md)
+for a complete example, project builds, and SDK browsing.
 
 ## Scripted vision and model inference
 
@@ -70,6 +80,9 @@ latest results and implement their own display, logging, or application
 behavior. Models and pipelines can outlive the scripts that create them;
 stop or destroy pipelines and explicitly unload models when finished.
 Local cameras are exclusive, so stop another camera owner before opening one.
+Use `camera resolutions` to see which still-image sizes are available for
+JPEG and, on supported sensors, uncompressed RGB565. See
+[Hardware and time commands](doc/manual/commands.hardware.md).
 
 See [Computer vision](doc/manual/vision.md),
 [Model inference](doc/manual/inference.md), and
@@ -83,6 +96,8 @@ and drivers. Use `pkg` to browse a compatible module catalog and install
 modules on storage. Foreground apps appear in the app registry and launch by
 name or through `session create`; resumable apps retain their state when
 switching sessions and release display and audio for the selected app.
+After a firmware update, `pkg` can still list and remove installed modules
+offline. See [Native ELF modules](doc/manual/native-modules.md).
 
 [Apple II Plus](doc/manual/app.apple2.md) and
 [Game Boy](doc/manual/app.gameboy.md) are external foreground apps. Install
@@ -92,8 +107,20 @@ its firmware ROMs: `apple2` starts BASIC and `apple2 file.nib` boots a disk.
 Supply disk images and Game Boy cartridges separately. Files opens `.nib`
 images with Apple II Plus and `.gb` ROMs with Game Boy.
 
-See [Native foreground apps](doc/manual/native-app.md) for installation,
-resource declarations, and the suspend/resume contract.
+The [Commodore 64](doc/manual/app.c64.md) app includes BASIC, KERNAL and
+character ROMs, loads user-supplied `.prg` programs, and supports joystick
+controls and SID audio. Check `pkg available` for a compatible catalog package,
+or copy its built ELF to `modules/apps/c64.elf`.
+
+The [Uxn](doc/manual/app.uxn.md) app runs Varvara 79K ROMs. The `uxn` runner
+attaches Screen, Controller, Mouse and File devices for graphical ROMs and
+Files opens `.rom` images with it, while the `uxncli` console runner runs the
+same ROMs against any shell's terminal. Install with `pkg install uxn` and
+`pkg install uxncli`, or copy their built ELFs to `modules/apps/`.
+
+See [Native ELF modules](doc/manual/native-modules.md) for package management,
+and [Native foreground apps](doc/manual/native-app.md) for resource declarations
+and the suspend/resume contract.
 
 ## Build
 
@@ -110,6 +137,7 @@ Build a target:
 
 ```sh
 pio run -e solar_term
+pio run -e solar_synth
 pio run -e freenove_esp32_s3_display_4_0
 pio run -e qdtech_es3c28p
 pio run -e qdtech_es3n28p
@@ -119,6 +147,7 @@ pio run -e t_deck_plus
 pio run -e thinknode_m9
 pio run -e waveshare_esp32_s3_sim7670g_4g
 pio run -e waveshare_esp32_s3_epaper_3_97
+pio run -e seeed_reterminal_e1001
 pio run -e seeed_reterminal_e1003
 pio run -e m5stack_papermono
 pio run -e xteink_x4_pro
@@ -130,9 +159,24 @@ pio run -e esp32_devkitc_v4_wrover
 pio run -e ttgo_vga32_v14
 pio run -e esp32_s3_devkitc1_n16r8
 pio run -e goouuu_esp32_s3cam
+pio run -e waveshare_esp32_s3_cam
 pio run -t upload
 pio device monitor -b 115200
 ```
+
+To run SolarOS on a computer without an ESP32 board:
+
+```sh
+pio run -e qemu_esp32s3 -t qemu
+pio run -e qemu_esp32s3_mono -t qemu
+pio run -e qemu_esp32s3_rgb -t qemu
+```
+
+These commands build the firmware and launch the selected virtual board:
+headless, 300x400 monochrome, or 480x320 color. Graphical windows default to
+2x zoom. See
+[Running SolarOS in QEMU](doc/manual/qemu.md) for host dependencies, serial
+access, shared storage, audio, display input, and networking.
 
 An upload writes the firmware but leaves the internal storage partition as it
 was. On a board that shipped with other firmware, erase the whole flash before
@@ -209,10 +253,22 @@ does not by itself make that feature a candidate for the upstream firmware.
   responsible for hardware-in-the-loop testing and ongoing regression
   validation on the actual device.
 
-Keep each pull request focused on one feature and base it on the current
-upstream **beta** branch. Acceptance is decided case by case; contributors should discuss
-large native applications, new boards, and expansion drivers before investing
-in a substantial implementation.
+Keep each pull request focused on one change. In your fork, name your branch
+`<namespace>/<short-descriptive-name>`, using the namespace that matches the
+change. Set the pull request's base branch to `main` in the upstream SolarOS
+repository.
+
+- `feature/` for new apps and changes to existing apps.
+- `board/` for new board support, board manifests, and changes to supported boards.
+- `driver/` for new expansion drivers and changes to existing drivers.
+- `core/` for system changes.
+
+For example, open a pull request from `board/lilygo_t_hmi` in your fork to
+upstream `main` for LilyGO T-HMI board support.
+
+Acceptance is decided case by case. Contributors should discuss large native
+applications, new boards, and expansion drivers before investing in a
+substantial implementation.
 
 ## Architecture
 
@@ -256,9 +312,10 @@ components remain applicable and must be preserved in redistributions.
 | [U8g2 `e4a5822`](https://github.com/olikraus/u8g2/commit/e4a582214cd4489307917e5decc8d3ee9597eb4a) | Monochrome graphics, text rendering, and selected display drivers | BSD-2-Clause; olikraus and contributors. See the retained [`LICENSE`](components/u8g2/LICENSE), including its separate font notices. |
 | [libwebp `3757b8a`](https://github.com/webmproject/libwebp/commit/3757b8afeb54e305eaef18502812a9a88b7ed662) | WebP decoding | BSD-3-Clause; Google and contributors. See the retained [`AUTHORS`](components/webp_decoder/libwebp/AUTHORS), [`COPYING`](components/webp_decoder/libwebp/COPYING), and [`PATENTS`](components/webp_decoder/libwebp/PATENTS). |
 | [MeshCore `03b6ef4`](https://github.com/meshcore-dev/MeshCore/commit/03b6ef4b0de98fc70b49ef10a6d0d61f8381fb7a) | Mesh packet, identity, contact, channel, and chat protocol subset | Separate notices are retained for MeshCore, `rweather/Crypto`, and Ed25519. See the [provenance and notice index](src/vendor/meshcore/README.solaros.md). |
-| [microReticulum `85b19b6`](https://github.com/zerokelvin-dev/microReticulum/commit/85b19b62ad19ac5f3f4edb6a2876d7de61215038) with microStore, MsgPack, ArxContainer, ArxTypeTraits, DebugLog and ArduinoJson | Reticulum networking and LXMF messaging | Apache-2.0 for microReticulum and microStore (Chad Attermann and contributors); ISC for the bundled heatshrink; LGPL-2.1-or-later for microStore's Arduino-core `Print.h` and `Stream.h`; MIT for the rest. See [provenance and pins](src/vendor/microreticulum/README.solaros.md) and the retained `LICENSE.*` files. |
+| [microReticulum `3087cc7`](https://github.com/zerokelvin-dev/microReticulum/commit/3087cc741f310443d3cb0cd1fb2e5ba6ca86cfc2) with microStore, MsgPack, ArxContainer, ArxTypeTraits, DebugLog and ArduinoJson | Reticulum networking and LXMF messaging | Apache-2.0 for microReticulum and microStore (Chad Attermann and contributors); ISC for the bundled heatshrink; LGPL-2.1-or-later for microStore's Arduino-core `Print.h` and `Stream.h`; MIT for the rest. See [provenance and pins](src/vendor/microreticulum/README.solaros.md) and the retained `LICENSE.*` files. |
 | [Peanut-GB `8e65698`](https://github.com/deltabeard/Peanut-GB/commit/8e656982f08663785794b84823d3e27f856fdb7f) | External Game Boy module emulation and `minigb_apu` audio | MIT; Mahyar Koshkouei, Alex Baines, and contributors. See the retained [provenance and notices](modules/gameboy/main/vendor/peanut_gb/README.solaros.md). |
 | [Reinette II Plus `b272efd`](modules/apple2/README.md) | External Apple II Plus module and 6502 interpreter | MIT; Arthur Ferreira and contributors. See the retained [license and notices](modules/apple2/main/vendor/LICENSE). |
 | [Espressif esp32-doom `085f21b`](modules/doom/README.md) | External DOOM foreground module based on PrBoom 2.5.0 | GPL-2.0-or-later; id Software, PrBoom authors and Espressif. See the retained [license](modules/doom/main/vendor/prboom/COPYING) and [authors](modules/doom/main/vendor/prboom/AUTHORS). |
+| [Uxn `79K`](https://git.sr.ht/~rabbits/uxn) | External Uxn and Uxncli Varvara module core | MIT; Devine Lu Linvega, Andrew Alderwick, and contributors. See the retained [provenance and notices](modules/uxn/main/vendor/uxn/README.solaros.md). |
 
  _Third-party code is adapted and modified it where needed, and integrated it into a shared system designed for constrained hardware by the authors of SolarOS._

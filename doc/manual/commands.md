@@ -84,6 +84,10 @@ an SD-capable board, the paths are `/flash/.shell/startup` and
 first startup-enabled shell. Shell sessions created by that script do not run
 it again.
 
+Use `python --headless /path/setup.py` for a startup step that runs Python
+before the next shell command. A plain `python` launch opens the foreground
+application and ends that startup script invocation.
+
 The device user and hostname are stored in NVS and configured with `identity`.
 The user is also the default remote username used by `ssh` and `scp` when
 `user@host` is not supplied.
@@ -168,15 +172,17 @@ The display-shell app exit chord is `CTRL+ALT+DEL`. Port shells use `Ctrl+]`.
 | `messages` | `messages add link <name> <transport>` | Bind an independent Chat projection to a named Link transport. |
 | `messages` | `messages add sc2 <name> <domain> [admit] [key=<b64>]` | Add an SC2 relay from its signed descriptor at `https://<domain>/.well-known/solaros-relay` (CA and host name checked; never plain HTTP). The relay key (and the fallback relays and their keys) are pinned; every login must prove the key, a different key is refused. `key=` must match the descriptor when given. `messages configure <name> key <b64>\|off` changes the pin. See `man messaging`. |
 | `messages` | `messages add sc2 <name> chats://<host>:<port>[#pin=sha256/<b64>] [admit]` | Save a disabled SC2 end-to-end relay instance. Enable it with `messages connect <name>` and start its worker with `job start sc2-sync`; `messages disconnect <name>` disables it. `messages configure <name> admit <code>\|off` or `pin <pin>\|off` change it; `fallback <url> [<url> <url>]\|off` sets up to three fallback relays (failover and return to the primary; `sc2 relay` shows which is in use). With a pin, the pinned key alone authenticates the relay (self-signed certificates work); without one the CA bundle is used. See `man messaging`. |
+| `messages` | `messages add lxmf <name> [display-name]` | Add an LXMF identity with its own delivery address; the first Reticulum start creates `lxmf`. |
 | `gateway` | `gateway connect [url] [token]` | Enable gateway synchronization, optionally updating settings. |
 | `gateway` | `gateway disconnect` | Disable gateway synchronization. |
 | `gateway` | `gateway rooms` | List known and joined gateway rooms. |
 | `gateway` | `gateway join\|leave\|delete <room>` | Queue a gateway-specific room operation. |
-| `email` | `email` | Open the receive-only email app. |
-| `email` | `email status` | Show saved account, local message counts, and last sync error. |
-| `email` | `email configure <imaps://host[:port]> <user> <password> [mailbox]` | Save an IMAPS account; the default mailbox is `INBOX`. |
+| `email` | `email` | Open the IMAP and SMTP email app. |
+| `email` | `email status` | Show incoming and outgoing account settings, local message counts, and the last sync error. |
+| `email` | `email configure imap <imaps://host[:port]> <user> <password> [mailbox]` | Save an IMAPS account; the default mailbox is `INBOX`. |
+| `email` | `email configure smtp <smtps://host[:port]\|smtp://host[:port]> <user> <password> [from]` | Save a TLS SMTP submission account. The sender address defaults to the username. |
 | `email` | `email sync` | Start a one-shot mailbox synchronization. |
-| `email` | `email forget` | Remove the saved account and local email list. |
+| `email` | `email forget` | Remove both saved accounts and the local email list. |
 | `rtsp-auth` | `rtsp-auth` | List stored RTSP client accounts (host, port, username; never the password). |
 | `rtsp-auth` | `rtsp-auth set <host[:port]> <user> <password>` | Save a Basic/Digest account used when an `rtsp` URL has no inline userinfo. Four accounts. |
 | `rtsp-auth` | `rtsp-auth clear [host[:port]]` | Remove one stored account, or every account when the host is omitted. |
@@ -255,12 +261,11 @@ the 64 KB internal flash volume cannot grow the inbox without bound. Replayed
 mail and chat notifications retain their existing read state. The browser shows
 newest messages first; opening a message marks the shared entry read.
 
-Email configuration is saved in NVS and deliberately has no compiled remote
-server or account default. Only `imaps://` endpoints are accepted, with TLS
-certificate validation enabled. Use a provider-specific app password where
-available. The password is supplied as a shell argument and stored with the
-device configuration, so treat shell history and physical access to the device
-as sensitive. `email sync` performs one synchronization; use the `email-sync`
+Email account settings are saved in NVS. Incoming mail uses `imaps://`.
+Outgoing mail uses `smtps://` for implicit TLS or `smtp://` for mandatory
+STARTTLS. Both verify the server certificate. Use a provider-specific app
+password where available. The account setup commands are excluded from shell
+history. `email sync` performs one synchronization. Use the `email-sync`
 job for periodic polling.
 
 ## System And Diagnostics
@@ -270,12 +275,18 @@ job for periodic polling.
 | `version` | `version` | Print the SolarOS version and firmware flavor. |
 | `pkg` | `pkg` | Open the native-module package manager. |
 | `pkg` | `pkg system` | Print compiled package groups and build units. |
+| `pkg` | `pkg source` | Show the active native-module repository and whether it uses a built-in or custom signing key. |
+| `pkg` | `pkg source <url> --key <public.pem>` | Select and trust a custom signed native-module repository. |
+| `pkg` | `pkg source reset` | Restore the built-in repository and signing key. |
 | `pkg` | `pkg available` | Verify the signed native-module catalog and print its compact module list. |
-| `pkg` | `pkg installed` | List installed application, job, driver, and library modules. |
+| `pkg` | `pkg installed` | List installed modules, versions, and compatibility with the current OS using the saved catalog. |
 | `pkg` | `pkg install <module>` | Download, verify, validate, and atomically install a native module; Ctrl+C, Esc, or the app-exit key cancels. |
+| `pkg` | `pkg update` | Refresh the signed catalog and list installed modules and versions available for upgrade. |
+| `pkg` | `pkg upgrade [-y] [module]` | Preview and confirm upgrades from the saved catalog; optionally select one installed module or use `-y` to accept the plan. |
 | `pkg` | `pkg remove <module>` | Remove an installed native module. |
-| `pkg` | `pkg unload <library>` | Unload an unused library while keeping its installed file. |
+| `pkg` | `pkg unload <module>` | Unload an unused library, stopped job, or detached driver while keeping its installed file. |
 | `load` | `load <file.elf> [args...]` | Validate, relocate, run, and unload one native ELF module from storage. |
+| `cc` | `cc [--help]`; `cc <source.c> [more.c ...] [-I directory] [-o output.elf]`; `cc build [cc.toml]`; `cc sdk list\|show HEADER\|export NEW_DIRECTORY` | Compile native C applications and browse SDK headers. Included in `full` on ESP32-S3 boards with PSRAM; other builds can enable the `cc` group or install `cc`. Bare `cc` and `cc --help` display usage successfully. See [C development](c.md). |
 | `board` | `board` | Print board ID, name, and capabilities. |
 | `identity` | `identity [status]` | Show the configured user and hostname. |
 | `identity` | `identity user <name>` | Save the SolarOS user and default SSH/SCP username in NVS. |
@@ -284,6 +295,7 @@ job for periodic polling.
 | `display` | `display [list]`; `display layouts`; `display test <target>`; `display mode <target> [mode]` | List targets and layouts, draw a test pattern, or change driver-specific display settings. |
 | `display` | `display orientation <target> [0\|90\|180\|270]` | Show or change orientation for text, graphics and touch. Runtime only; does not change NVS. |
 | `display` | `display scale <target> [1..4]` | Show or change runtime integer pixel scaling without changing NVS. |
+| `display` | `display canvas <target> [default\|full\|x y width height]` | Query panel/canvas bounds or change the runtime layout rectangle. No persistence. |
 | `display` | `display relax [<target> [seconds]]` | Run timed native black/white recovery cycles on supported EPDs, then restore the saved image and refresh mode. Without arguments, use the first supported display for 1 second. |
 | `dlp` | `dlp serve <display> stream=<byte-stream>`; `dlp status`; `dlp stop <display>` | Receive DLP images on a named display through an exclusive duplex byte stream. See [DLP](apps.md#dlp). |
 | `display` | `display join <name> --horizontal\|--vertical <target> <target> [target ...]`; `display unjoin <name>` | Join two to four physical targets into one logical display, or remove the join. |
@@ -298,12 +310,12 @@ job for periodic polling.
 | `gesture` | `gesture bindings` | Show listener state and list volatile gesture bindings, trigger counts, queue drops, cooldowns, and commands. |
 | `gesture` | `gesture unbind <id\|all>` | Remove one volatile gesture binding or all of them. |
 | `screen-keyboard` | `screen-keyboard [status]`; `screen-keyboard show\|hide\|toggle`; `screen-keyboard mode full\|symbols` | Inspect or control the running `screen-keyboard` job. Touch or arrow keys select keys; Enter activates the selection. |
-| `status` | `status` | Print a compact system summary, including the last foreground-app exit code. |
+| `status` | `status [--brief\|--full]` | Print a system summary, including the last foreground-app exit code. Display shells under 32 columns default to the three-line clock, Wi-Fi, and battery summary. Use `--full` for the detailed report or `--brief` to select the short summary on any display shell. |
 | `uptime` | `uptime` | Print elapsed time since boot. |
-| `mem` | `mem [policy]` | Print heap and managed PSRAM status; `policy` also shows allocation-class counters, guarded fallback limits, and the last tagged failure. |
+| `mem` | `mem [policy]` | Print heap and managed PSRAM status. Display shells under 48 columns show free SRAM, PSRAM, and DMA memory in three lines. Use `mem policy` for detailed heap status, allocation-class counters, guarded fallback limits, and the last tagged failure. |
 | `mem` | `mem reclaim` | Ask registered owners to release rebuildable idle data, compact eligible buffers, and show recovered bytes and the largest free block before and after. |
 | `mem` | `mem compact` | Compact unpinned movable buffers and show the largest free block before and after. Raw pointers, DMA and stacks stay fixed. |
-| `mem` | `mem owners` | Show managed-region bytes, allocation counts, movable bytes and largest object by owner tag. SDK-region totals remain in `mem policy`. |
+| `mem` | `mem owners` | Show managed-region bytes, allocation counts, movable bytes and largest object by owner tag. Display shells under 56 columns show the byte count and tag on one line per owner. SDK-region totals remain in `mem policy`. |
 | `top` | `top` | Print a one-shot cumulative FreeRTOS task snapshot. Use `ltop` for live interval CPU, memory, and stack monitoring. |
 | `sleep` | `sleep` | Enter explicit light sleep. |
 | `deepsleep` | `deepsleep` | Turn off the ESP32 radios and enter deep sleep. KEY, an armed RTC or scheduled timer, or RESET starts a fresh boot. |
@@ -333,19 +345,19 @@ job for periodic polling.
 | `schedule` | `schedule remove <name>` | Remove an entry. |
 | `schedule` | `schedule run <name>` | Run an entry immediately. Only one scheduled shell script can run at a time. |
 | `schedule` | `schedule stop [name]` | Stop the active ringing alarm, optionally only when its name matches. |
-| `setterm` | `setterm` | Open the terminal settings TUI from the display shell. |
-| `setterm` | `setterm cursor [block\|underscore] [blink\|steady]` | Show or save the global local-terminal cursor style. Defaults to `block blink`. |
-| `setterm` | `setterm --display <target> [orientation\|scale\|font\|textsize\|palette\|statusbar] [value]` | Show or change a named display's profile; orientation and scale are persistent, other targeted settings are volatile. |
+| `setterm` | `setterm` | Display-shell settings: arrows select, PgUp/PgDn page, Enter edits, Esc exits. |
+| `setterm` | `setterm cursor [block\|underscore] [blink\|steady]` | Save the global cursor style. Default: `block steady` on e-paper, `block blink` otherwise. |
+| `setterm` | `setterm --display <target> [orientation\|scale\|font\|textsize\|statusbar] [value]` | Show or change a named display's profile; orientation and scale are persistent, other targeted settings are volatile. |
 | `setterm` | `setterm scale [1..4]` | Set and save scaling for the current display, or `display0` from a port shell. |
 | `setterm` | `setterm orientation [0\|90\|180\|270]` | Set and save orientation for the current display, or `display0` from a port shell. |
-| `setterm` | `setterm font [mono\|compact]`; `setterm textsize [8\|10\|12\|14\|16\|18\|20]` | Show or set the terminal font and text size. |
-| `setterm` | `setterm palette [normal\|inverted]` | Show or set the logical terminal and shared-graphics palette. |
-| `setterm` | `setterm foreground [#RRGGBB]`; `setterm background [#RRGGBB]` | Show or set the persistent RGB terminal theme colors. |
+| `setterm` | `setterm font [mono\|compact\|load <pack>\|unload <pack>]`; `setterm textsize [5\|7\|8\|10\|12\|14\|16\|18\|20]` | Show or set the terminal font and text size, and load or unload a font pack for characters the built-in faces lack. |
+| `setterm` | `setterm foreground [#RRGGBB]`; `setterm background [#RRGGBB]` | Show or set the persistent terminal and shared-graphics theme colors, including black or white on 1-bit displays. |
 | `setterm` | `setterm statusbar [show\|hide]` | Show or hide the graphical shell status bar. |
+| `setterm` | `setterm show_splash [default\|on\|off]` | Show or hide suspend, sleep, deep sleep, and power-off splashes. |
 | `setterm` | `setterm brightness [0..100]` | Show or set display brightness. |
 | `setterm` | `setterm backlight [0..100\|follow]` | Show or set auxiliary lighting, such as the keyboard backlight, independently or following display brightness. |
 | `setterm` | `setterm profile [vt100\|ansi\|dumb]`; `setterm charset [utf8\|ascii]` | Configure escape sequences and TUI glyph output for the current port shell. |
-| `setterm` | `setterm keyboard [us\|de]`; `setterm powerkey [short\|long] [action]` | Show or set the keyboard layout and dedicated KEY action. |
+| `setterm` | `setterm keyboard [<layout>[,<layout>...]]`; `setterm powerkey [short\|long] [action]` | Save keyboard layouts (`us`, `de`, `ua`, `fr`, `ro`, `pl`) and the dedicated KEY action. Ctrl+Space cycles layouts. |
 | `setterm` | `setterm keyrate [off\|1..60 [delay-ms]]` | Show or set the shared keyboard and button repeat policy. |
 | `setterm` | `setterm ble [default\|on\|off]` | Show or set the BLE preference for the next boot. |
 | `setterm` | `setterm timezone [UTC\|UTC+/-offset\|Europe/Berlin\|POSIX-TZ]` | Show or set the timezone used for local time. |
@@ -361,99 +373,8 @@ Gesture completion lists gesture-capable sources after `source=`, limits
 
 ### Native ELF modules
 
-`load` is the low-level maintainer interface for the native-module runtime. It
-is compiled only for ESP32-S3 boards with PSRAM. The command resolves the ELF
-path through the calling shell's current directory, reads at most 2 MiB into
-PSRAM, validates every ELF header and table boundary, checks for an Xtensa
-ELF32 dynamic object, relocates it into executable PSRAM, and calls its entry
-point with the supplied arguments.
-
-Native modules import the single versioned `solar_os_native_host_v1` symbol.
-The returned function table reports the ABI version, target, firmware version,
-and provides UTF-8 output through the shell that invoked `load`. Its optional
-`get_service` extension discovers versioned image, video, vision and inference
-interfaces; see [Native media and inference](native-media.md). Existing modules
-using the original output-only prefix remain compatible. Arbitrary SolarOS
-internals are not exported through this interface. Native ELF code is not sandboxed; `load` is for trusted,
-maintainer-produced modules only.
-
-ELFs declaring lifecycle-2 app metadata launch through the
-[foreground app runtime](native-app.md), retaining their image while suspended.
-Installed apps launch by module name.
-Ctrl+Alt+Del, Ctrl+] or closing the session requests cooperative shutdown.
-The host restarts the device if shutdown does not finish within five seconds.
-
-The ordinary `load` runner is for short-lived command-style modules. A module must stop
-all of its work and release every callback and resource before its entry point
-returns, because the runner immediately unloads its code and data. Installed
-jobs, drivers, and libraries use separate resident lifecycle ABIs instead of this runner.
-
-The standalone `modules/examples/hello` ESP-IDF project builds a small acceptance
-module.
-
-Official native-module catalogs are versioned with the host firmware. `pkg`
-accepts a catalog only when its ECDSA signature, SolarOS version, ESP target,
-and native ABI match the running firmware. Each downloaded ELF must match the
-signed size and SHA-256, pass the same ELF validation as `load`, and is staged
-before atomic activation. The signed type selects the storage and lifecycle
-boundary: application modules use `/modules/apps/<module>.elf`, jobs use
-`/modules/jobs`, drivers use `/modules/drivers`, and libraries use
-`/modules/libraries`. Every entry separately
-declares its lifecycle ABI and its type-specific native host API size.
-Application lifecycle ABI 1 is the synchronous `main(argc, argv)`
-run-and-unload contract. Job lifecycle ABI 1 registers start, stop, and tick
-callbacks and keeps the ELF resident until the stopped job is removed. Driver
-lifecycle ABI 1 registers a zero-binding utility driver contract and keeps the
-ELF resident until all devices are detached and the module is removed.
-Library lifecycle ABI 1 registers a versioned API table. Consumers acquire
-leases that prevent unloading while calls, objects, or workers use that API.
-Libraries load on demand from installed storage; `pkg unload ID` unloads an
-unused library and retains its file. See [Native libraries](native-library.md).
-Application lifecycle ABI 2 declares a foreground app manifest and runs
-`main(argc, argv)` on its declared worker. Display, input, storage, timing and
-optional audio are provided by the versioned foreground service. Resumable apps
-retain their ELF and guest state across session switches.
-
-Run `pkg` without arguments to open the package manager. It loads the saved
-signed catalog without a network request and checks its signature and host
-compatibility again. Apps, Jobs, Libraries and Drivers appear as collapsible
-folders, including when empty. Arrows navigate the
-tree, Enter opens a folder or module details, and Left returns to the parent.
-Installed entries show `[I]` and incompatible entries show `[!]`.
-
-Press `R` to refresh and save the signed catalog, `I` to install or replace the
-selected module, or `U` to remove it. Install and removal require confirmation.
-Operations show progress popups and a result popup; Esc cancels a download or
-closes a popup. Confirmation defaults to No. The catalog and signature are
-stored under `/modules/.catalog/` on the preferred storage volume. A failed
-refresh leaves the previous catalog available. A catalog for a different host
-firmware version is not used; press `R` after a firmware update.
-After a successful catalog check, `pkg install` completion uses that verified
-catalog. `pkg remove` completion and `pkg installed` read the installed module
-directories directly.
-
-Installed application modules are shell commands: the module ID resolves under
-`/modules/apps` after built-in commands, compiled applications, and aliases.
-Command completion lists installed applications. `load` remains available for
-explicit paths and diagnostics. Reinstalling an application from the schema-v1
-layout moves it into `/modules/apps`; `pkg remove` also recognizes the legacy
-flat application path during this transition.
-
-The job and driver acceptance modules exercise their resident paths. Use `pkg install hello-job`,
-then `job start hello-job`, `job status hello-job`, and `job stop hello-job`.
-Use `pkg install hello-driver`, then `expansion attach hello-driver hello0` and
-`expansion detach hello0`. The hello driver claims no GPIO or bus. `pkg remove`
-rejects a running job or a driver with an attached device.
-
-For example:
-
-```text
-pkg available
-pkg installed
-pkg install hello
-hello SolarOS
-pkg remove hello
-```
+See [Native ELF modules](native-modules.md) for loading, installing,
+updating, and removing native apps, jobs, drivers, and libraries.
 
 ### Power, RTC, schedules, and terminal settings
 
@@ -584,21 +505,21 @@ off.
 
 ```text
 setterm
-setterm --display <target> [orientation|scale|font|textsize|palette|statusbar] [value]
+setterm --display <target> [orientation|scale|font|textsize|statusbar] [value]
 setterm scale [1..4]
 setterm orientation [0|90|180|270]
-setterm font [mono|compact]
-setterm textsize [8|10|12|14|16|18|20]
+setterm font [mono|compact|load <pack>|unload <pack>]
+setterm textsize [5|7|8|10|12|14|16|18|20]
 setterm cursor [block|underscore] [blink|steady]
-setterm palette [normal|inverted]
 setterm foreground [#RRGGBB]
 setterm background [#RRGGBB]
 setterm statusbar [show|hide]
+setterm show_splash [default|on|off]
 setterm brightness [0..100]
 setterm backlight [0..100|follow]
 setterm profile [vt100|ansi|dumb]
 setterm charset [utf8|ascii]
-setterm keyboard [us|de]
+setterm keyboard [<layout>[,<layout>...]]
 setterm powerkey [short|long] [default|off|enter|app-exit|sleep|suspend|deepsleep|shutdown|ble-pair]
 setterm keyrate [off|1..60 [delay-ms]]
 setterm ble [default|on|off]
@@ -607,8 +528,9 @@ setterm startup [auto|flash|sd]
 setterm otaurl [url]
 ```
 
-`setterm cursor` saves the global local CLI/TUI style across reboots. Default:
-`block blink`, 500 ms per phase. Omitting the mode preserves it. Typing or moving
+`setterm cursor` saves the global local CLI/TUI style across reboots, overriding
+each display's default: `block steady` on e-paper, `block blink` otherwise
+(500 ms per phase). Omitting the mode preserves it. Typing or moving
 makes the cursor visible. Blocks invert the cell to keep text readable. Apps can
 hide the cursor. Graphical apps and external terminal clients keep their own
 cursors.
@@ -689,29 +611,45 @@ when an SD card is mounted. `sd` always selects SD and is rejected on boards
 without SD support. Use `setterm startup` without a value to show the selected
 source and currently resolved path.
 
+`setterm keyboard us,ua` saves a list and boots in `us`. Ctrl+Space cycles
+once per press without saving. The status bar shows `US`, `UA`, etc.
+A single layout disables switching.
+
+Select the Polish Programmer layout with `setterm keyboard pl`. Hold Right
+Alt to type Polish letters in the shell, Edit, and Writer. Add Shift for
+uppercase. To display those letters on the device, copy the repository's
+`fonts/packs/latin-ext.sfp` to `fonts/latin-ext.sfp` on the default storage
+volume and run `setterm font load latin-ext`. Use text size 8 or larger in Edit.
+
+`setterm font load <pack>` loads `fonts/<pack>.sfp` from the default volume
+and `unload` drops it. Text sizes 8 to 20 draw missing characters from a
+loaded pack when it supplies the glyph. The set is saved and restored at boot. Without
+PSRAM only faces that fit in 24 KB load. `setterm font` lists the packs.
+
 `setterm profile` and `setterm charset` are runtime-only and apply to the
 current port shell. From the display shell they print guidance to configure
 them from a port shell. `profile` controls terminal escape sequences;
 `charset` controls TUI glyph output. The default `utf8` mode uses Unicode box
 drawing. Select `ascii` for DOS and other legacy serial terminals; TUI borders,
 blocks, arrows, and punctuation are replaced with readable ASCII characters.
-Terminal settings (`font`, `textsize`, `palette`, and
+Terminal settings (`font`, `textsize`, and
 `statusbar`) apply
 to the current display and its app sessions. Settings on the primary display
 are persistent; settings on secondary or virtual displays such as `web0` are
 runtime-only. When no saved values exist, the font defaults to `compact` and
-the text size defaults to `16`. `palette` exchanges logical black and white in
-terminal content
-and in the shared graphics palette; dithered shades are reversed as well. It
-remains independent of hardware inversion modes exposed by `display mode`, and
-does not rewrite an existing framebuffer. On a headless board, a port shell can
-set or query the persistent palette before an expansion-display session exists;
-subsequently created terminal and graphic sessions inherit it.
+the text size defaults to `16`.
 
 `setterm --display <target>` reads or changes the profile of
 a named runtime display target, even when a TUI application rather than a shell
-owns that display. The target profile uses global defaults and the scale saved
-for that display name. Orientation is relative to the
+owns that display. When a display registers, its default font size and status
+bar depend on the canvas size with its saved orientation and scale. The
+`7x5` font is the default when the canvas is at most 128 pixels wide or
+48 pixels high. The status bar starts hidden on canvases at most 32 pixels
+high or narrower than 80 pixels. Saved global `setterm` preferences take
+precedence. On narrow display shells the prompt shortens to `$ `. Use
+`status --brief` for the clock, Wi-Fi, and battery when the status bar is hidden.
+
+Orientation is relative to the
 target's native panel rotation, so `0` keeps every display in its normal
 mounting even when their drivers use different U8g2 rotations. Display-targeted
 absolute pointer coordinates follow this logical orientation. Orientation and
@@ -722,7 +660,6 @@ the command prints the target's complete profile. For example:
 ```text
 setterm --display oled0 statusbar hide
 setterm --display oled0 textsize 10
-setterm --display oled0 palette inverted
 ```
 
 `display orientation display0 90` rotates the shell, running graphical apps
@@ -730,6 +667,19 @@ and touch coordinates together. Shell output, history and unfinished input are
 preserved. Both `display orientation` and `display scale` are runtime-only,
 including changes made by gesture bindings. `setterm orientation`, `setterm scale`
 and the settings TUI use the same display operations and save their values in NVS.
+
+Every display has panel bounds and a canvas rectangle. Apps and terminal/TUI
+layouts use the canvas size and an origin of `(0, 0)` at its top-left corner.
+Drawing may extend beyond the canvas into the rest of the panel. Rectangular
+panels default to a full-panel canvas; circular panels default to a centered
+inscribed square.
+
+`display canvas display0` reports both bounds. Set a rectangle with
+`display canvas display0 60 60 291 291`; its position and size are measured in
+the current oriented/scaled panel coordinates. `display canvas display0 full`
+uses the entire panel, and `display canvas display0 default` restores the panel
+default. Changes are rejected while graphics or an overlay claims the target.
+Canvas settings disappear at reboot or display removal and never write NVS.
 
 `display scale display0` shows the display's integer pixel scale. Values `1` through
 `4` apply to the entire display canvas, including text, graphics, icons and
@@ -747,8 +697,15 @@ Text and graphical applications
 opened afterward use the new logical dimensions. Use `display scale display0 1` to
 return to native resolution. External VT100 terminal geometry is unchanged.
 
-Text size `8` selects a fixed bitmap face with 6×8 pixel cells for both font
-families. It uses the same upright glyphs for regular, bold, and italic text.
+Text sizes `5`, `7`, and `8` select fixed bitmap faces for both font families.
+They use the same upright glyphs for regular, bold, and italic text.
+
+| Text size | Cell width × height | Glyph coverage |
+| --- | --- | --- |
+| `5` (alias `5x3`) | 4×5 pixels | Printable ASCII |
+| `7` (alias `7x5`) | 5×7 pixels | Latin-1 |
+| `8` | 6×8 pixels | Latin-1 and font packs |
+
 On a 240×64 display, hiding the status bar gives 38 columns and eight rows:
 
 ```text
@@ -756,19 +713,27 @@ setterm --display lcd1 textsize 8
 setterm --display lcd1 statusbar hide
 ```
 
-`foreground` and `background` select the persistent RGB theme colors for the
-built-in color display. They color terminal scanout and semantic GUI elements,
+`foreground` and `background` select the persistent display theme colors.
+They color terminal scanout and semantic GUI elements,
 including text, backgrounds, borders, and intermediate shades. Explicit RGB
 image, canvas, and script colors remain literal. Use six hexadecimal digits,
 for example `setterm foreground '#d8e8ff'` and `setterm background '#102030'`;
 the leading `#` can be omitted. The defaults are `#000000` and `#ffffff`.
-These settings do not add a color framebuffer or affect monochrome-display
-rendering. `palette inverted` continues to exchange the foreground and
-background roles.
+On a 1-bit display, each color is rounded to black or white. If both round to
+the same shade, the foreground uses the opposite shade to keep text readable.
+For white text on a black screen, set `setterm background 0x000000` and
+`setterm foreground 0xffffff`. These theme settings are also available from a
+port shell.
 
 `setterm statusbar hide` removes the top status bar from graphical shell
 sessions and gives its space to the terminal. `show` restores it. The default is
 `show` when no value is stored in NVS.
+
+`setterm show_splash` shows the effective setting for the suspend, light sleep,
+deep sleep, and power-off splashes. Use `on` or `off` to save a preference that
+applies immediately and persists across reboots. `default` restores `on` for
+boards with a built-in e-paper display and `off` for other boards. The boot
+splash always appears on the built-in display.
 
 On BLE-capable builds, the status bar has a separate Bluetooth symbol: plain
 means enabled for the current boot, slashed means disabled, and a small search
@@ -781,7 +746,7 @@ Compact displays omit icons that do not fit before the clock and unread count.
 | Command | Usage | Description |
 | --- | --- | --- |
 | `apps` | `apps` | List registered foreground apps compiled into the firmware. |
-| `agent` | `agent`; `agent new`; `agent ask PROMPT...` | Open a new native LLM agent TUI or make one unsaved foreground request. |
+| `agent` | `agent [--tts] [new\|ask [--image SOURCE] PROMPT...]` | Text/image questions and speech. [Guide](agent.md). |
 | `agent` | `agent list`; `agent resume SLOT`; `agent delete SLOT` | List, restore, or delete durable local conversation slots. |
 | `agent` | `agent status`; `agent tools` | Inspect provider state, request statistics, typed tools, risk, and policy. |
 | `agent` | `agent config endpoint\|model\|key\|reasoning\|tools\|max-tools VALUE` | Configure the provider and tool policy. |
@@ -812,6 +777,12 @@ Use `--term vt100` or `--term ansi` to force escape-sequence output,
 dimensions without probing. Character encoding is independent of that profile:
 port shells default to `--charset utf8`; use `--charset ascii` when a legacy
 terminal displays Unicode TUI glyphs as unrelated code-page characters.
+
+Closing a port shell releases its worker stack, including the worker reserved
+for a board's default boot console. Reopening a shell allocates a new worker.
+If the port still fails to close after an automatic retry, `session list`
+shows `close err` and the driver's error. Run `session close <id>` to retry
+releasing that port after the driver can close it.
 
 `jobs` prints a compact table that fits the built-in display terminal:
 
@@ -867,8 +838,8 @@ job start gestures
 job start httpd /www
 job start meshcore-ble 68:ee:8f:69:5f:35 public 123456
 job start displayd [display-target]   # display0 by default, web0 when headless
-job start cam-webd [qvga|vga] [fps] [auth=none|required]  # QVGA, 5 fps, no auth by default
-job start rtspd [video=<stream>|none] [audio=<stream>|none] [size=qvga|vga] [fps=0..30] [port=<port>]
+job start cam-webd [<width>x<height>|qvga|vga] [fps] [auth=none|required]
+job start rtspd [video=<stream>|none] [audio=<stream>|none] [size=<width>x<height>|qvga|vga] [fps=0..30] [port=<port>]
 job start ntp-sync once
 job start batmon 60
 job start slip uart0 115200
@@ -893,14 +864,14 @@ same job again stops the previous instance and starts it with the new arguments.
 | `ramfs` | `ramfs [status]` | List PSRAM-backed volatile filesystem mounts. |
 | `ramfs` | `ramfs mount /path size` | Mount a volatile filesystem that reserves PSRAM, such as `ramfs mount / 1m`. |
 | `ramfs` | `ramfs unmount /path` | Unmount a ramfs mount. |
-| `df` | `df` | Show free space on mounted storage volumes. |
+| `df` | `df` | Show free space on mounted storage volumes. Display shells under 50 columns show the mount path, free space, and total space on separate lines. |
 | `cd` | `cd [path]` | Change current shell directory. |
 | `ls` | `ls [-a] [-h] [path\|pattern]` | List files. Hidden files are shown only with `-a`; sizes are human-readable with `-h`. |
 | `cat` | `cat <path\|pattern>` | Print a small text file. |
 | `mkdir` | `mkdir <path> [path...]` | Create directories. |
 | `rm` | `rm [-f\|-rf] <path\|pattern> [path\|pattern...]` | Remove files. `-f` allows directories; `-rf` removes directories recursively. |
 | `mv` | `mv <source\|pattern> <dest>` | Rename or move a file or matched set. |
-| `cp` | `cp <source\|pattern> <dest>` | Copy a file or matched set. |
+| `cp` | `cp [-r] [--] <source\|pattern> <dest>` | Copy a file or matched set. Use `-r` to copy directories, including nested files and empty subdirectories. |
 | `zip` | `zip [-0] <archive.zip> <path\|pattern> [path\|pattern...]` | Create a ZIP archive. `-0` stores without compression. |
 | `unzip` | `unzip [-l] <archive.zip> [dest]` | List or extract a ZIP archive. |
 
@@ -909,6 +880,7 @@ Examples:
 ```text
 ls -ah /.ssh
 cp *.txt /backup
+cp -r /photos /backup
 rm -rf /tmp/old
 disk mount sd0p2 /mnt
 ramfs mount /tmp 1m
@@ -917,6 +889,12 @@ ramfs unmount /tmp
 zip /books/archive.zip /books/*.txt
 unzip -l /books/archive.zip
 ```
+
+If `/backup` exists as a directory, `cp -r /photos /backup` copies into
+`/backup/photos`. If `/backup` does not exist, it becomes the copy of `/photos`.
+When a pattern matches several sources, use an existing directory as the
+destination. Ctrl+C or the app-exit key stops a recursive copy. Completed files
+and directories stay at the destination.
 
 ## Streams, Logs, Ports, And Transfers
 
@@ -944,17 +922,19 @@ policy.
 | `stream` | `stream ble connect <name> <address> <public\|random\|rpa_public\|rpa_random>` | Register an outbound CoC stream. Connects when claimed. Use the address and type reported by `ble scan`. |
 | `stream` | `stream ble status <name>` | Show connection state, negotiated SDU sizes, queued bytes, and connection interval. |
 | `stream` | `stream ble remove <name>` | Remove an unclaimed BLE stream. |
-| `model` | `model backend`; `model list`; `model info <handle>` | Check engine availability and inspect resident models, interfaces, memory, mode, and references. |
+| `model` | `model backend`; `model list`; `model info <handle>` | Inspect engine, model inventories across backends, or a resident handle. |
 | `model` | `model load <file.espdl> [timeout_ms]`; `model bundle <bundle.json> [timeout_ms]` | Load a resident raw model or a checked model bundle from storage. |
 | `model` | `model mode <handle> <single\|auto\|dual>` | Select execution mode without reloading the model. |
 | `model` | `model unload <handle\|all>` | Explicitly unload models; active operations and retained model references report busy. |
-| `pipeline` | `pipeline list` | List OS-owned native image pipelines. |
-| `pipeline` | `pipeline start qr <source> [limit] [interval_ms]` | Decode QR codes from an image file, video stream ID, or JPEG RTSP URL in a native background job. |
-| `pipeline` | `pipeline start model <source> <model> [limit] [interval_ms]` | Run a resident bundle with one image input. The job retains the model until processing ends or is stopped. |
-| `pipeline` | `pipeline status <id>` | Show job state, frame counts, last error, and the latest frame timings. |
-| `pipeline` | `pipeline result <id>` | Print the latest result as JSON. |
-| `pipeline` | `pipeline stop <id>` | Cancel and join native workers, release the source and model reference, and keep the latest result. |
-| `pipeline` | `pipeline destroy <id>` | Stop and remove the job, configuration, and latest result. |
+| `model` | `model slots <processor> <source>`; `model select <processor> <source> <slot>` | List accelerator inventory or select a slot. |
+| `model` | `model upload <processor> <source> <bundle.json> <slot> [--replace]` | Start the model-upload background job; inspect or cancel with job status/stop model-upload. |
+| `pipeline` | `pipeline list`; `pipeline status <id>` | Inspect native processing jobs, errors and timings. |
+| `pipeline` | `pipeline info <processor> [source] [query]` | Query processor capabilities and models; source defaults to camera0. |
+| `pipeline` | `pipeline start qr <source> [limit] [interval_ms]` | Decode QR codes from files, streams or JPEG RTSP. |
+| `pipeline` | `pipeline start model <source> <model> [limit] [interval_ms]` | Process images with a retained resident bundle. |
+| `pipeline` | `pipeline start himax <camera-id> [limit] [interval_ms]` | Capture and infer with the current HX6538 model through its optional provider. |
+| `pipeline` | `pipeline result <id>` | Read the latest JSON result. |
+| `pipeline` | `pipeline stop <id>`; `pipeline destroy <id>` | Join and release workers; stop keeps the latest result, destroy removes it. |
 | `daq` | `daq help` | Print DAQ usage. |
 | `daq` | `daq status` | Show DAQ job status. |
 | `daq` | `daq streams` | List stream IDs. |
@@ -1132,7 +1112,7 @@ xfer recv <port> <file> --zmodem [--append|--replace]
 | `wireguard` | `wireguard [status]` | Show profile, tunnel, selected underlay, route, peer, DNS, and kill-switch state without printing key material. |
 | `wireguard` | `wireguard import <file>` | Validate one standard WireGuard client profile and save it in NVS. The source file is not removed. |
 | `wireguard` | `wireguard forget` | Logically remove the saved profile from NVS. Bring the tunnel down first. |
-| `wireguard` | `wireguard up [fail-open\|fail-closed]` | Request the tunnel and reconnect it when the preferred network underlay changes. The default is fail-closed for a full tunnel and fail-open for a split tunnel. |
+| `wireguard` | `wireguard up [fail-open\|fail-closed]` | Request the tunnel and reconnect it when the preferred network underlay changes. The default is fail-closed for a full tunnel and fail-open for a split tunnel. A configured `DNS` address becomes the system resolver when the peer is up or the tunnel is enforcing fail-closed policy. Include the DNS address in `AllowedIPs` to route its queries through a split tunnel. |
 | `wireguard` | `wireguard down` | Stop the tunnel, remove its routes, restore DNS, and disable its kill switch. |
 | `ble` | `ble [status]` | Show BLE keyboard state and the current/next boot setting. |
 | `ble` | `ble enable` | Save BLE enabled for the next boot. The current boot is unchanged. |
@@ -1140,7 +1120,7 @@ xfer recv <port> <file> --zmodem [--append|--replace]
 | `ble` | `ble default` | Clear the saved override and use the board default on the next boot. |
 | `ble` | `ble keepalive [on\|off]` | Show or save the best-effort BLE keyboard keepalive setting. |
 | `ble` | `ble scan` | Scan nearby BLE devices. |
-| `ble` | `ble pair` | Forget the remembered keyboard and its bond, then start pairing a replacement. |
+| `ble` | `ble pair` | Forget the remembered keyboard and its bond, then pair a replacement. Pairing progress and any required code appear on the display and in the invoking port shell. |
 | `ble` | `ble forget` | Erase the remembered keyboard, its BLE bond, and its cached GATT service database. |
 | `ble gatt` | `ble gatt status` | Show the generic GATT connection state and discovered-service count. |
 | `ble gatt` | `ble gatt connect <aa:bb:cc:dd:ee:ff> <public\|random\|rpa_public\|rpa_random>` | Connect to a BLE peripheral by address and address type. |
@@ -1158,12 +1138,18 @@ xfer recv <port> <file> --zmodem [--append|--replace]
 | `mqtt` | `mqtt subscribe <topic> [qos]` | Subscribe and print received messages until app-exit or `q`. |
 | `ping` | `ping <host> [count]` | Send ICMP echo requests. Without count, ping runs until Esc, Ctrl+C, or app-exit. |
 | `netscan` | `netscan <host\|range> [ports]` | Scan TCP ports on one host or a capped IPv4 range. |
-| `ntp` | `ntp [server]` | Sync the wall clock from NTP. |
+| `ntp` | `ntp [server]` | Sync the wall clock from NTP (default server `pool.ntp.org`). Waits up to 40 s, so lwIP can retry one lost packet, then prints `ntp: sync timed out`. |
 
 Wi-Fi is enabled by default when no saved setting exists, including after `nvs
 clear`. `wifi on` and `wifi off` control the radio in the current boot. The
 `wifi enable` and `wifi disable` settings take effect only after a reboot.
 Disabling Wi-Fi does not erase saved station, access-point, or NAT settings.
+
+When starting a saved connection in station mode, `wifi on` and `wifi connect`
+without arguments connect directly if there is one saved network. With several
+saved networks, they scan in the background and select the visible saved SSID
+with the strongest signal. The preferred profile breaks ties and is used when
+the scan finds no saved SSID. `wifi connect <ssid>` selects a specific network.
 
 WireGuard accepts one IPv4 interface address, one peer, one optional numeric
 IPv4 DNS server, and at most eight IPv4 `AllowedIPs` prefixes. IPv6 addresses,
@@ -1249,6 +1235,10 @@ mqtt subscribe <topic> [qos]
 `mqtt connect mqtts://host[:port] [username [password]]` save broker settings
 in NVS. Later `mqtt connect` reuses the saved settings.
 
+During an interactive display-shell `ping`, `netscan`, or `wait`, the device
+continues to process local input and update the screen keyboard. The app-exit
+key cancels the command. Escape and Ctrl+C also cancel `ping` and `wait`.
+
 `netscan` accepts a host, same-subnet range, or compact range form. Examples:
 
 ```text
@@ -1284,523 +1274,8 @@ available for the compiled board.
 
 ## Hardware And Time
 
-| Command | Usage | Description |
-| --- | --- | --- |
-| `usb` | `usb [status\|devices\|mode <device\|host>\|serial ...]` | [USB host](usb.host.md) and serial controls. |
-| `battery` | `battery [status]` | Show voltage, state of charge, power source, config, and monitor trend. |
-| `battery` | `battery config` | Show battery capacity and voltage thresholds. |
-| `battery` | `battery capacity [mAh]` | Show or set capacity estimate. |
-| `battery` | `battery min_voltage [V\|mV]` | Show or set low-voltage threshold. |
-| `battery` | `battery max_voltage [V\|mV]` | Show or set full/external-power shortcut threshold. |
-| `audio` | `audio status` | Show audio state, global speaker level, tone queue, and active synth telemetry. |
-| `audio` | `audio devices` | List registered audio devices and their capture/playback streams. |
-| `audio` | `audio device <id>` | Show one audio device and its native PCM format. |
-| `audio` | `audio default [auto\|<id>]` | Show or select the preferred playback device. `auto` restores first-compatible-device selection. |
-| `audio` | `audio tone [hz] [ms] [volume]` | Play a diagnostic tone. |
-| `audio` | `audio tone-async [hz] [ms] [volume]` | Queue a tone and return its request ID immediately. |
-| `audio` | `audio queue` | Show asynchronous tone queue state and counters. |
-| `audio` | `audio cancel <request-id>` | Cancel a queued or playing asynchronous tone request. |
-| `audio` | `audio level [volume]` | Show or set global speaker level. |
-| `audio` | `audio mute` | Set global speaker level to zero while playback continues. Restore sound with `audio level <1-100>`. |
-| `audio` | `audio mic [ms]` | Sample microphone level. |
-| `audio` | `audio loopback [ms] [volume]` | Run microphone-to-speaker loopback. |
-| `audio` | `audio off` | Stop audio output. |
-| `say` | `say [-v <0..100>] [--volume <0..100>] [--pitch <50..200>] [--speed <20..500>] [--drop-if-busy] (--file <path> \| [--] <text...>)` | Queue text for offline speech, or stream a plain UTF-8 text file aloud with live progress. Pitch and speed default to 100. File mode submits bounded chunks through one continuous PicoTTS/audio session, completes paths with Tab, and remains responsive; press Esc or Ctrl+C to stop. Start `speechd` with a PicoTTS voice directory first. |
-| `led` | `led [status\|on\|off\|toggle]` | Inspect or control the built-in status LED when available. |
-| `camera` | `camera [status]` | Initialize the camera on first use and show the detected sensor, JPEG configuration, orientation, current owner and frame lease, capture count, and last error. |
-| `camera` | `camera capture <path> [qvga\|vga]` | Capture one JPEG into a caller-selected SolarOS path. The default is QVGA; changing size reinitializes the idle camera. Existing files are replaced. |
-| `camera` | `camera orientation [normal\|mirror\|flip\|180]` | Show or set sensor orientation: normal, horizontal mirror, vertical flip, or 180° rotation (both). Changes apply to future frames, including active RTSP/web streams, and survive camera stop/start and size changes until reboot or camera detach. No setting is saved. The JPEG path does not support 90°/270° rotation. |
-| `camera` | `camera off` | Deinitialize an idle camera and release its framebuffer and driver resources. On ESP32-S3, disconnect the sensor clock and hold it low. |
-| `expansion` | `expansion` | Open the expansion device manager. Browse attached devices and driver categories, inspect details, attach supported drivers, save runtime attachments to the selected startup script, and detach runtime devices. Bus lifecycle remains in the `io` app. |
-| `expansion` | `expansion status` | Show expansion capabilities, named buses and leases, connector resources, active devices, and resource claims. |
-| `expansion` | `expansion layout [connector]` | Draw the board's physical connector map with live free, releasable, claimed, fixed, power, ground, and NC markers. |
-| `expansion` | `expansion scan` | List expansion resources and probe-capable drivers. |
-| `expansion` | `expansion drivers` | List registered expansion drivers. |
-| `expansion` | `expansion devices` | List fixed board and runtime-attached expansion devices with origin, readiness, startup mode, policy, and bindings. |
-| `expansion` | `expansion bus create i2c <name> port=<i2c0\|i2c1> sda=<gpio> scl=<gpio> [speed=<hz>]` | Define a runtime I2C bus on an unused controller and approved expansion pins. |
-| `expansion` | `expansion bus create onewire <name> pin=<gpio>` | Define a runtime named 1-Wire bus on an approved expansion pin. |
-| `expansion` | `expansion bus create ps2 <name> clock=<gpio> data=<gpio>` | Define an exclusive PS/2 bus on two approved expansion pins. |
-| `expansion` | `expansion bus create midi <name> tx=<gpio> rx=<gpio> [baud=<rate>]` | Define an exclusive MIDI bus; SolarOS selects the UART backend and defaults to 31250 baud. |
-| `expansion` | `expansion bus create spi <name> host=<spi2\|spi3> sclk=<gpio> mosi=<gpio> [miso=<gpio\|none>] cs=<gpio> [cs=<gpio> ...] [max=<bytes>]` | Define a runtime-routed SPI bus on a board-approved host and expansion pins. |
-| `expansion` | `expansion bus create uart <name> port=<uart1\|uart2> tx=<gpio> rx=<gpio> [baud=<rate>]` | Define a lazy runtime UART on an unused controller and approved expansion pins. |
-| `expansion` | `expansion bus attach <name>` | Attach a named detachable bus and reserve its endpoint and signal pins. |
-| `expansion` | `expansion bus detach <name>` | Detach an idle named bus, preserving its descriptor while releasing its endpoint and signal pins. |
-| `expansion` | `expansion bus remove <name>` | Remove an idle runtime bus and release its signal pins. |
-| `expansion` | `expansion attach <driver> <name> <resource...>` | Attach a registered expansion driver or manual resource profile. |
-| `expansion` | `expansion detach <name>` | Detach an active expansion device and release its resource claims. |
-| `expansion` | `expansion attach <board-device-name>` | Restore a detached board device with its manifest bindings and board origin. |
-| `expansion` | `expansion export <path>` | Atomically export runtime buses and catalog-backed device attachments as a portable expansion manifest for custom-board generation. |
-| `neopixel` | `neopixel [status\|list] [name]` | List attached WS2812/NeoPixel strips. |
-| `neopixel` | `neopixel set <name> <index> <red> <green> <blue>` | Set one zero-based pixel and immediately refresh the strip. |
-| `neopixel` | `neopixel fill <name> <red> <green> <blue>` | Fill and immediately refresh the strip. Color components are `0..255`. |
-| `neopixel` | `neopixel clear\|show <name>` | Clear a strip immediately, or transmit its buffered colors. |
-| `midi` | `midi status` | Show MIDI worker, traffic, parser, and queue status. |
-| `midi` | `midi monitor` | Print incoming CC and key messages until the app-exit key, `Esc`, or `q` is pressed. |
-| `midi` | `midi note-on\|note-off <channel> <note> [velocity]` | Queue a MIDI note message for transmission. |
-| `midi` | `midi cc <channel> <controller> <value>` | Queue a MIDI control-change message. |
-| `midi` | `midi program <channel> <program>` | Queue a MIDI program-change message. |
-| `midi` | `midi send <status> [data1] [data2]` | Queue one validated raw MIDI message. |
-| `midi` | `midi stream list` | List configured incoming MIDI CC scalar streams and their latest values. |
-| `midi` | `midi stream add\|remove <channel> <controller>` | Register or remove `midi.cc.<channel>.<controller>` as a scalar stream. |
-| `midi` | `midi stream clear` | Remove all configured MIDI CC scalar streams. |
-| `control` | `control list\|parameters\|bindings` | Inspect normalized controls, native app parameters, or target bindings. |
-| `control` | `control create <name> <stream> <min> <max> [smooth=ms] [deadband=value] [invert]` | Normalize a scalar stream as a named continuous control; use `manual` for script-supplied values. |
-| `control` | `control bind <name> parameter <path> [pickup=on\|off]` | Bind a control to a typed native-app parameter with optional soft takeover. |
-| `control` | `control bind <name> midi <channel> <cc>` | Bind a control to a MIDI Control Change target. |
-| `control` | `control get\|set <name> [value]` | Read or set a normalized `0..65535` control value. |
-| `control` | `control parameter get\|set <path> [value]` | Read or set an available native parameter in its declared unit. Both commands complete registered parameter paths. |
-| `control` | `control unbind <name>` | Remove all target bindings owned by one named control. |
-| `control` | `control delete <name>` or `control clear` | Remove one control and its bindings, or remove all controls and bindings. |
-| `encoder` | `encoder configure <name> <key> <value>` | Configure PPR, transmission, polarity or filtering for `enc.<name>` velocity feedback. |
-| `motor` | `motor configure <name> polarity\|max_drive\|brake <value>` | Configure the generic motor service and `mot.<name>` drive sink while unclaimed. |
-| `controller` | `controller list` or `controller status <name>` | Inspect feedback controller configuration, state, output, and errors. |
-| `controller` | `controller create <name> pid\|hysteresis` or `controller delete <name>` | Create or remove a named feedback controller. |
-| `controller` | `controller configure <name> <key> <value>` | Set gains, setpoint, output limits, direction, timing, or safe output; see [Feedback controllers](controllers.md). |
-| `controller` | `controller bind <name> <stream>\|manual parameter:<path>\|pwm:<provider>:<output>\|stream:<sink>` | Select timestamped measurement input and an owned parameter, PWM pulse, or scalar sink output. |
-| `controller` | `controller feed <name> <measurement>` | Publish a manual-source measurement acquired now. |
-| `controller` | `controller step <name> <measurement> <dt-seconds>` | Calculate output for a stopped controller without writing an actuator. |
-| `controller` | `controller manual <name> <output>` or `controller auto <name>` | Select a fixed output or automatic computation. |
-| `controller` | `controller tune <name> [noise-floor [points [timeout-ms]]]` | Automatically find motion, measure step responses and validate candidate PID gains without applying them. Starts the worker when needed; component-owned controllers reject tuning. Inspect with `status`, abort with `stop`. |
-| `controller` | `controller start\|stop\|reset <name>` | Enable a bound controller, stop and release its output, or reset a stopped instance. |
-| `robot` | `robot joint list` or `robot joint status <joint>` | Inspect joints in the optional external robot library. |
-| `robot` | `robot model load <file.urdf>` or `robot model unload` | Load a validated URDF model without activating hardware, or release it. |
-| `robot` | `robot start` or `robot stop` | Start URDF-declared velocity controllers or release them while retaining the model. Stop before replacing or unloading it. |
-| `robot` | `robot model info\|links\|joints\|metadata` | Inspect the resident model and retained SolarOS extension. |
-| `robot` | `robot model devices` or `robot model frame <device-or-stream>` | List URDF device/frame bindings or resolve a device or registered stream to its frame. |
-| `robot` | `robot model set <joint> <position> [<joint> <position> ...]` | Supply model joint positions as one validated batch. |
-| `robot` | `robot model transform <target> <source>` | Query the transform mapping source-frame coordinates into target. |
-| `robot` | `robot model point\|vector <target> <source> <x> <y> <z>` | Transform a point or direction; see [Robot models and transforms](robot-models.md). |
-| `robot` | `robot joint create <joint> velocity\|servo` | Create an inactive joint without claiming hardware. |
-| `robot` | `robot joint configure <joint> <key> <value>` | Configure PPR, gearbox ratio, polarities, limits, timing or control gains. |
-| `robot` | `robot joint motor <joint> <motor> <encoder>` | Bind named devices to a velocity joint. |
-| `robot` | `robot joint servo <joint> <provider> <output> <min-us> <max-us> <min-rad> <max-rad> [freq-hz]` | Bind a calibrated input-shaft servo output. |
-| `robot` | `robot joint command <joint> <target>` | Refresh an joint target in radians/second or radians. |
-| `robot` | `robot joint enable\|disable\|close <joint>` | Activate, stop and release, or destroy an joint; see [Robot joints](robot.md). |
-| `osc` | `osc bindings` | Inspect named outbound OSC bindings and their live source, value, send, and error state. |
-| `osc` | `osc send <host:port> <address> <value> [value ...] [--rate 1..100] [--duration seconds]` | Send one to eight float32 arguments in one UDP message, once or periodically; Ctrl+C stops. No running OSC job is required. |
-| `osc` | `osc bind <name> stream <stream> <address> [rate=hz] [delta=value] [send=change\|always]` | Publish one scalar stream as OSC float32 values in its native unit. |
-| `osc` | `osc bind <name> stream <event-stream> <address> edge=rising\|falling\|both [rate=hz]` | Publish sampled boolean transitions as OSC int32 `0` or `1`. |
-| `osc` | `osc bind <name> control <control> <address> [rate=hz] [send=change\|always]` | Publish one normalized named control as an OSC float32 value from `0.0..1.0`. |
-| `osc` | `osc bind <name> receive <scalar-sink> <address> [arg=0..7]` | Map one incoming OSC argument to a scalar sink in its native unit. Several bindings may map one message to multiple streams. See [Open Sound Control](osc.md#incoming-stream-bindings). |
-| `osc` | `osc unbind <name>` or `osc clear` | Remove one outbound binding or all outbound bindings. |
-| `radio` | `radio` | Open the packet-radio TUI with live status and editable common config. |
-| `radio` | `radio scan [name]` | Open the graphical `rfscan` app when included in the firmware. |
-| `radio` | `radio status\|list` | List packet radios registered by expansion drivers. |
-| `radio` | `radio status <name>` | Show one packet radio, its capabilities, state, and current config. |
-| `radio` | `radio config <name> [field value]` | Show or update common packet-radio configuration. |
-| `radio` | `radio profile list` | List immutable built-in and persistent user radio profiles. |
-| `radio` | `radio profile show <profile>` | Show every setting captured by one profile. |
-| `radio` | `radio profile apply <radio> <profile>` | Apply one complete profile to a radio, restoring the prior config if application fails. |
-| `radio` | `radio profile save <radio> <profile>` | Save or replace a user profile from the radio's complete current config. |
-| `radio` | `radio profile remove <profile>` | Remove a user profile. Built-in profiles are read-only. |
-| `meshcore` | `meshcore status` | Show MeshCore identity, radio, packet, delivery, duplicate, memory, and stack state. |
-| `meshcore` | `meshcore identity show\|generate\|import\|export` | Inspect or explicitly manage the private MeshCore identity. |
-| `meshcore` | `meshcore name [name]` | Show or set the MeshCore-specific advertised name. |
-| `meshcore` | `meshcore advert zero\|flood` | Queue a local or explicitly network-wide advert. |
-| `meshcore` | `meshcore channel list\|add\|remove\|public` | Join public hashtag channels or manage bounded shared-key groups while the job is stopped. |
-| `meshcore` | `meshcore stream list` or `meshcore stream status [port]` | Inspect trusted peer-bound virtual serial ports carried by encrypted MeshCore direct packets. |
-| `meshcore` | `meshcore stream create <port> <trusted-endpoint-id>` | Register a reliable MeshCore virtual serial port for one exact trusted endpoint. Configure both peers. |
-| `meshcore` | `meshcore stream remove <port>` | Remove an unclaimed MeshCore virtual serial port. |
-| `radio` | `radio state <name> [sleep\|standby\|rx\|tx]` | Show or change radio operating state. |
-| `radio` | `radio send <name> <text\|byte...>` | Send one packet. |
-| `radio` | `radio recv <name> [timeout-ms]` | Receive one packet and print metadata plus payload. |
-| `gnss` | `gnss [list]` | List registered GNSS receivers and their concrete drivers. |
-| `gnss` | `gnss status [name]` | Show power, fix, fix type, and satellite state for one logical receiver. |
-| `gnss` | `gnss enable [name]` / `gnss disable [name]` | Enable or silence NMEA output on a receiver with recognized software configuration support. Power and UART ownership remain unchanged. |
-| `gnss` | `gnss power <on\|off> [name]` | Enable or disable one logical receiver using its driver-specific power control. |
-| `gnss` | `gnss fix [name] [timeout-ms]` | Poll one receiver for a position, UTC time, fix type, satellite count, and accuracy. A timeout can be supplied without a receiver name. |
-| `modem` | `modem` | Open the modem status and settings TUI. |
-| `modem` | `modem list` | List registered cellular modems, concrete drivers, transports, and power, reset, and baud capabilities. |
-| `modem` | `modem status [name]` | Read SIM readiness, LTE registration, signal, packet-context, and IP-interface state. |
-| `modem` | `modem power <on\|off> [name]` | Switch a modem's optional hardware power line. |
-| `modem` | `modem reset [name]` | Reset a supported modem using its reset line or driver-defined power cycle. |
-| `modem` | `modem baud [name] [auto\|rate]` | Show or persist an optional serial modem transport rate. `auto` selects the driver's preferred rate. |
-| `modem` | `modem profile set [name] --apn <apn> [--dns <ipv4\|auto>] [--ip ipv4\|ipv6\|ipv4v6] [--auth none\|pap\|chap\|auto] [--user <user> --password <password>]` | Validate, apply, and persist a modem-independent cellular profile. |
-| `modem` | `modem profile show\|clear [name]` | Inspect a saved profile with its password redacted, or remove it. |
-| `modem` | `modem connect\|disconnect [name]` | Bring the saved cellular network connection and PPP interface up or down. |
-| `modem` | `modem sim unlock <pin> [name]` | Enter a required SIM PIN without persisting it. |
-| `modem` | `modem at <quoted-command> [name] [timeout-ms]` | Send one validated AT command and print the complete response. |
-| `can` | `can [list]` | List the attached classic CAN controller and bitrate. See [Classic CAN](hardware.can.md). |
-| `can` | `can status <name>` | Show CAN state, queues, and error counters. |
-| `can` | `can send <name> <id> <hex-or-> [ext] [rtr]` | Queue a standard, extended, or remote CAN frame with up to eight bytes. |
-| `can` | `can recv <name> [timeout-ms]` | Read one CAN frame, waiting at most 1000 ms. |
-| `can` | `can recover <name>` / `can start <name>` | Start bus-off recovery, or restart after recovery reaches stopped state. |
-| `haptic` | `haptic [list]` | List registered haptic devices, their concrete drivers, and supported effect range. |
-| `haptic` | `haptic play <effect> [name]` | Play one numbered effect on a haptic device. |
-| `haptic` | `haptic stop [name]` | Stop the active haptic effect. |
-| `encoder` | `encoder [list]` | List named encoders, providers, and counting modes. |
-| `encoder` | `encoder status <name>` | Read the mode and signed count of one encoder. |
-| `encoder` | `encoder read <name>` | Print the signed count without clearing it. |
-| `encoder` | `encoder reset <name>` | Set the encoder count to zero. |
-| `motor` | `motor [list]` | List registered motor endpoints, drivers, and supported operations. |
-| `motor` | `motor status <name>` | Read mode, normalized applied drive, common fault masks and optional driver diagnostics. |
-| `motor` | `motor drive <name> <value>` | Apply a normalized signed demand from `-1.0` to `1.0`; zero coasts. |
-| `motor` | `motor coast\|brake\|clear <name>` | Coast, brake, or coast and clear fault latches. |
-| `charger` | `charger [list]` | List registered battery chargers, concrete drivers, and valid configuration ranges. |
-| `charger` | `charger status [name]` | Show charger state, input status, configured limits, and the raw fault byte. |
-| `charger` | `charger enable <on\|off> [name]` | Enable or disable charging. |
-| `charger` | `charger input-limit <mA> [name]` | Set the input current limit to an advertised, exact step value. |
-| `charger` | `charger current <mA> [name]` | Set fast-charge current to an advertised, exact step value. |
-| `charger` | `charger voltage <mV> [name]` | Set charge voltage to an advertised, exact step value. |
-| `imu` | `imu [list]` | List registered motion sensors, their concrete drivers, and available measurements. |
-| `imu` | `imu sample [name] [timeout-ms]` | Read acceleration, angular velocity, and optional orientation from one motion sensor. |
-| `nfc` | `nfc [list]` | List registered NFC readers and their concrete drivers. |
-| `nfc` | `nfc power <on\|off> [name]` | Enable or disable a reader that has a driver-managed power rail. |
-| `nfc` | `nfc scan [name] [timeout-ms]` | Discover one collision-free NFC-A tag and print its UID, ATQA, and SAK. |
-| `espnow` | `espnow [status]` | Show ESP-NOW owner, channel, PHY, peers, traffic, drops, conflicts, and last error. |
-| `espnow` | `espnow peers\|list` | List persistent configured and volatile learned Link-ID-to-MAC mappings. |
-| `espnow` | `espnow peer add <link-id> <mac>` | Save a persistent unicast peer mapping. |
-| `espnow` | `espnow peer remove <link-id>` | Remove a configured or learned peer mapping. |
-| `link` | `link status\|list` | List active SolarOS Link instances and their queue/protocol counters. |
-| `link` | `link status <link>` | Show local ID, transport MTU, queues, acknowledgements, duplicates, CRC errors, and drops. |
-| `link` | `link send <link> <broadcast\|destination-id> <text>` | Queue a text message. Unicast requests an acknowledgement. |
-| `link` | `link send-binary <link> <broadcast\|destination-id> <byte...>` | Queue a binary message. |
-| `link` | `link receive <link> [timeout-ms]` | Remove and print one received message. |
-| `link` | `link stream list` | List Link-backed virtual serial ports. |
-| `link` | `link stream status [port]` | Show virtual-port peer, connection, queue, traffic, retry, reconnect, and error state. |
-| `link` | `link stream create <link> <port> <peer-id>` | Register a reliable peer-bound Link stream as a normal SolarOS byte-stream port. |
-| `link` | `link stream remove <port>` | Remove an unclaimed Link stream port. |
-| `pocsag` | `pocsag status` | Show detailed status for the POCSAG background receiver. |
-| `pocsag` | `pocsag send <radio> <frequency-hz> <baud> <ric> <message> [alpha\|numeric] [normal\|inverted] [function]` | Encode and transmit one POCSAG page. |
-| `uart` | `uart [status [bus]]` | Show the default `uart0` or a selected named UART bus. |
-| `uart` | `uart baud [bus] [rate]` | Show or set a named UART bus baud rate. |
-| `uart` | `uart mode [bus] [raw\|line]` | Show or set a named UART bus service mode. |
-| `uart` | `uart write [bus] <text>` | Write text through the default or selected named UART bus. |
-| `uart` | `uart read [bus] [ms]` | Read bytes from the default or selected named UART bus. |
-| `gpio` | `gpio status` or `gpio list` | List board GPIOs with free, releasable, or fixed pin policy. |
-| `gpio` | `gpio mode <pin> <in\|out> [none\|up\|down]` | Configure a runtime GPIO. |
-| `gpio` | `gpio read <pin>` | Read a runtime GPIO. |
-| `gpio` | `gpio write <pin> <0\|1>` | Write a runtime GPIO configured as output. |
-| `gpio` | `gpio release <pin>` | Reset a direct GPIO and release its resource claim for a bus or another service. |
-| `onewire` | `onewire [status [bus]]` | Show every registered named 1-Wire bus, or one selected bus. |
-| `onewire` | `onewire reset <bus\|pin>` | Reset a named bus or direct runtime GPIO and report presence. |
-| `onewire` | `onewire scan <bus\|pin>` | Discover and list 1-Wire ROM addresses. |
-| `onewire` | `onewire xfer <bus\|pin> <read-len> [byte...]` | Reset, write bytes, then read bytes on a 1-Wire target. |
-| `adc` | `adc status` | Show ADC service status. |
-| `adc` | `adc read <pin>` | Read an ADC-capable runtime pin. |
-| `dpad` | `dpad [status]` | Show ADC D-pad pins, raw values, zones, and calibration thresholds. |
-| `dpad` | `dpad calibrate [idle]` | Calibrate the current D-pad idle value. |
-| `dpad` | `dpad calibrate reset` | Restore the compiled D-pad calibration. |
-| `pwm` | `pwm providers` | List registered PWM controllers. |
-| `pwm` | `pwm status` | Show named outputs and their frequency groups. |
-| `pwm` | `pwm set <output> <freq-hz> <duty-percent>` | Start PWM on provider:number, or a native GPIO number. |
-| `pwm` | `pwm pulse <output> <freq-hz> <pulse-us>` | Command a pulse width in microseconds. |
-| `pwm` | `pwm off <output>` | Stop a general PWM output. |
-| `servo` | `servo list` | Show names, outputs, enabled state, and owners in a compact list. |
-| `servo` | `servo status [name]` | Show calibration, frequency, inversion, and the last accepted command for all servos or one named servo. |
-| `servo` | `servo open <name> <output> <min-us> <max-us> <min-rad> <max-rad> [freq-hz [inverted:0\|1]]` | Reserve an output without pulses; see [Servo outputs](servo.md). |
-| `servo` | `servo set <name> <angle-rad>` / `servo pulse <name> <pulse-us>` | Command a calibrated angle in radians or a pulse width in microseconds. |
-| `servo` | `servo disable <name>` / `servo close <name>` | Stop pulses, retaining or releasing the reservation. |
-| `i2c` | `i2c [status [bus]]` | Show every named I2C bus, or one selected bus. |
-| `i2c` | `i2c speed [bus] [hz]` | Show or change a named bus clock; defaults to `i2c0` and accepts 1 through 1000000 Hz. |
-| `i2c` | `i2c scan [bus]` | Scan a named bus; defaults to `i2c0`. |
-| `i2c` | `i2c probe [bus] <addr>` | Probe one address; defaults to `i2c0`. |
-| `i2c` | `i2c read [bus] <addr> <reg> [len]` | Read register bytes; defaults to `i2c0`. |
-| `i2c` | `i2c write [bus] <addr> <reg> <byte...>` | Write register bytes; defaults to `i2c0`. |
-| `spi` | `spi [status [bus]]` | Show every named SPI bus, or one selected bus. |
-| `spi` | `spi xfer <bus> <cs> <mode> <hz> <byte...>` | Full-duplex transfer over a named SPI bus. |
-| `spi` | `spi read <bus> <cs> <mode> <hz> <len> [fill]` | Read bytes over a named SPI bus. |
-| `spi` | `spi write <bus> <cs> <mode> <hz> <byte...>` | Write bytes over a named SPI bus. |
-| `date` | `date [YYYY-MM-DD]` | Show or set the local date. |
-| `time` | `time [HH:MM[:SS]]` | Show or set the local time. |
-| `temperature` | `temperature [list\|sensor]` | List temperature providers or read the default or named sensor. |
-| `humidity` | `humidity [list\|sensor]` | List humidity providers or read the default or named sensor. |
-
-Board-specific connector resources, runtime GPIO policy, named buses, leases,
-and attachment examples are documented in [Expansion Ports](expansion.md).
-Use `expansion status` and `gpio list` for the authoritative view on a running
-device.
-
-The `onewire` command accepts a registered bus name or any runtime-accessible
-GPIO. `onewire status` discovers named buses, while the numeric form preserves
-the direct-pin workflow. Every `xfer` starts with a 1-Wire reset, writes the
-supplied bytes, and then reads `read-len` bytes. For example,
-`onewire xfer 1 9 0xcc 0xbe` issues Skip ROM and Read Scratchpad, then reads a
-nine-byte scratchpad. The equivalent named form starts with
-`onewire xfer onewire0`. ROM address bytes supplied to `xfer` use
-least-significant-byte-first wire order. The service enables the ESP32 internal
-pull-up, but a 4.7 kohm external pull-up from the data line to 3.3 V is strongly
-recommended. The internal pull-up is not a parasite-power supply.
-
-Physical displays are listed by `display list`. A built-in board panel registers
-as a board display target such as `display0`; an expansion display driver stays
-in `expansion drivers` as attachable hardware and registers a display target
-after it is attached. The built-in board panel is not an expansion driver.
-`display list` includes the current owner when a target is claimed. `display
-test <target>` claims the target while it draws a visible frame/test pattern,
-then releases it. `display mode <target>` lists driver-specific display
-settings for supported display drivers; `display mode <target> <mode>` applies
-one setting.
-
-`display relax` runs black/white recovery on the first registered display that
-supports it for 1 second. It reports an error if no display supports recovery.
-`display relax display0` runs recovery for 60 seconds. Supply a
-duration from 1 to 86400 seconds, for example `display relax display0 3600` for
-one hour. It alternates solid black and white using synchronous native full
-refreshes, with up to one second of hold after each refresh. It completes a
-black/white pair when the time expires; a hardware refresh can extend the run
-beyond the requested duration. The app-exit key (normally `Ctrl+]`), `Ctrl+C`,
-or Escape stops it between refreshes. The command returns to the shell after
-restoring the saved image and previous refresh mode, including pulse tuning.
-Sleep and shutdown interrupt recovery before the power transition.
-
-Recovery is available on all built-in EPD drivers: every SSD1683 profile,
-SSD1685, SSD1677, UC8179, and UC8279, including the X4 display wrapper and
-runtime-attached panels. LCD, RLCD, and other display types return unsupported.
-It claims the whole physical target; close apps
-or remove layouts that own it first. A display-shell session can recover its
-own target without closing that session. Ordinary presentation and pulse scans
-are suspended during recovery. Completion reports black/white cycles, not a
-measurement of ghost removal; inspect the physical panel afterward.
-
-`display join wall0 --horizontal display0 lcd0` claims two to four backing
-targets and registers `wall0` as one logical target. Horizontal joins place
-targets from left to right; vertical joins place them from top to bottom. The
-largest cross-axis dimension defines the logical canvas and unused backing
-area is cleared. `display split display0 --horizontal left0 right0` claims one
-backing target and registers two equal logical viewports. On a 792x272
-CrowPanel this creates two 396x272 targets. Each viewport has its own display
-buffer, terminal profile, session ownership, and frame-export surface; updating
-one viewport preserves the other.
-
-Layouts are runtime-only and are shown by `display layouts`. Backing targets
-remain visible in `display list` with an owner such as
-`display-layout:display0`, while logical targets have source `layout` and role
-`joined` or `viewport`. Layout targets work with normal commands such as
-`session create shell left0` and `session create files right0`. A layout cannot
-use another layout as backing, does not scale content, and cannot be removed
-while any logical target is owned or exported. When the built-in display shell
-creates a split, session 0 automatically moves to the first viewport; when it
-creates a join containing its current display, it moves to the joined target.
-Removing that layout moves session 0 back to its original board display. Shell
-state and scrollback are preserved while terminal geometry is recalculated for
-the new target. Layout updates are coalesced and backing targets are refreshed
-sequentially, which is especially important for e-paper panels. `display
-unjoin wall0` and `display unsplit display0` release the backing targets.
-
-With `power=auto`, the built-in ST7305 path uses the normal power
-profile before writing changed frame content and switches to the paired `lpm`
-profile after the frame has been idle for the configured driver debounce, or
-immediately when a present pass finds no changed pixels. The default ST7305
-idle debounce is 1000 ms. The advanced
-`display mode <target> idle-lpm-ms=<ms>` driver option updates it at runtime
-and persists it in the ST7305 NVS namespace. ST7305 tuning options also live on
-this driver-specific mode surface: `power=<auto|hpm|lpm>` selects automatic
-idle switching or a forced power mode, `inverted=<on|off>` selects panel
-inversion, `lpm-hz=<0.25|0.5|1|2|4|8>` changes the controller's LPM frame-rate
-field, and `hpm-hz=<16|25.5|32|51>` changes the controller's HPM frame-rate
-field. These driver values are stored in NVS when changed. The ST7305
-`inverted=` setting controls panel polarity and remains independent of the
-terminal palette selected with `setterm palette`.
-On SSD1683 board and expansion targets, `refresh=auto` starts with a full
-waveform and skips unchanged frames. Waveshare V2 expansion targets use the
-changed framebuffer rectangle and the controller's partial-window waveform,
-with a full cleanup after every 19 partial updates. The Elecrow 5.79-inch dual
-controller transfers both RAM halves with its `0xDC` partial waveform after the
-initial cleanup and does not schedule periodic full refreshes. `refresh=fast`
-forces a fast full-frame waveform and `refresh=full` forces the full cleanup
-waveform on every changed frame.
-
-SSD1685 targets default to asynchronous `refresh=pulse` and also provide
-factory `refresh=auto|partial|full` modes. In auto mode,
-`cleanup-every=<1..128>` sets the number of partial updates before a full OTP
-cleanup (default 64). `refresh=partial` bypasses periodic cleanup;
-`refresh=fast` is an alias for it.
-
-SSD2677 Sticky V2 starts in asynchronous `refresh=pulse` / `waveform=fastwave`
-with its own 535-byte RAM waveform, shared pixel budgets, background settling,
-and adaptive native cleanup. Defaults are `drive-cycles=8`, `pulse-frames=4`,
-`waveform-fr=5`, `pulse-period=auto`, `pulse-power=hold`, and
-`cleanup-every=64`. Pulse tuning follows SSD1677, except `waveform-fr` accepts
-1..5 (25, 50, 65, 75, 85 Hz). `pulse-frames` and `drive-cycles` accept 1..32.
-`pulse-scan=sync` waits for settling; `pulse-scan=async` coalesces new targets
-and continues settling after the application stops painting.
-
-SSD2677 also exposes native `refresh=auto|fast|partial|full` and `waveform=otp`.
-`refresh=partial` sends a full-frame old/new differential image using factory
-scan timing. `refresh=fast` uses an 85 Hz scan rate for partial updates. Auto
-and fast modes perform a full cleanup after 19 changed partial updates;
-explicit partial mode bypasses periodic cleanup. Full refreshes retain factory
-scan timing and also restore the baseline after errors,
-sleep, or display recovery. Sticky identifies its controller at startup;
-`display list` reports the selected SSD1677 or SSD2677 driver. SSD2677 mode output
-includes the SPI rate and last refresh, transfer, and drive times in microseconds.
-
-SSD1677 also provides `refresh=pulse` / `waveform=fastwave`, with native
-`refresh=auto|partial|full` and `refresh=fast` as an alias for partial.
-Sticky SSD1677 (`panel=1`) starts in asynchronous pulse mode at 20 MHz; other SSD1677
-profiles start in native auto mode. The Sticky panel profile uses the
-manufacturer's Mode 1 OTP waveform with identical monochrome data in both RAM
-planes for full cleanup. Generic profiles retain their differential full-frame
-sequence. Pulse mode uses the controller's 105-byte LUT,
-nominal vendor voltages, and neutral masks for settled pixels. Pulse defaults
-are asynchronous, hardware completion pacing, five drive cycles on Sticky
-(three on other profiles), eight scan
-frames, `waveform-fr=8`, retained supplies during settling, and adaptive cleanup
-with baseline 64. `waveform-fr=<1..8>` selects a nibble repeated across its
-five frame-rate bytes. It supports `pulse-period=<auto,67..1000>`,
-`pulse-spi-khz=<100..20000>`, `pulse-power=<cycle,hold>`, and
-`invert=<false,true>`; it retains the native booster ramp. `waveform=otp`
-restores native auto. Pulse memory is allocated in PSRAM on demand.
-
-All built-in EPD profiles accept `cleanup-interval=<0..86400>` in seconds.
-Zero preserves the profile's normal cleanup policy. A nonzero value selects
-timed routine cleanup; `cleanup-interval=3600` requests an hourly interval.
-Cleanup runs on the next changed image after the deadline, so an idle image,
-duplicate presentation or padded framebuffer bits cannot cause a timed flash.
-Initialization, encoding changes, errors and explicit full refreshes still
-establish a native baseline immediately. Native partial modes keep their
-profile-specific bypass behavior. Longer intervals need optical validation on
-the actual panel. Mode output reports the interval, completed cleanup count,
-and last cleanup reason. This setting is runtime-only.
-
-Pulse-capable profiles share the following controls through
-`display mode <target> <option>`; use one option per command:
-
-| Option | Meaning |
-| --- | --- |
-| `drive-cycles=1..32` | Base successful activations per changed pixel. |
-| `pulse-frames=1..32` or `changed-drive-frames=1..32` | Waveform scan frames per activation. |
-| `black-redrives=0..31`, `white-redrives=0..31` | Extra activations after a pixel changes to that color; both default to zero. |
-| `waveform-fr=1..12` | Panel-specific frame-rate code; some profiles accept a narrower range. |
-| `cleanup-every=1..128` | Native cleanup baseline. |
-| `cleanup-policy=adaptive` | Clean at peak per-pixel exposure or four times the changed-image baseline. |
-| `cleanup-policy=fixed` | Clean every `cleanup-every` changed images. |
-| `pulse-scan=async` or `sync` | Background settling or complete settling before returning. |
-| `pulse-period=auto` | Default: take the latest target after actual hardware completion. Mode output reports period 0. |
-| `pulse-period=10..1000` | Optional minimum interval between new images. Dual SSD1683, green-sticker, SSD1677, SSD2677 and SSD1685 require at least 67 ms for an explicit limit. |
-| `pulse-power=hold` or `cycle` | Retain supplies during settling or cycle them between drives. |
-| `pulse-ramp=normal` or `fast` | Booster startup duration where supported. |
-| `pulse-spi-khz=100..20000` | Pulse-only SPI override; SSD1685 is limited to 10000 kHz. |
-
-The common policy supports dual-SSD1683 CrowPanel 5.79/SolarWriter, CrowPanel
-4.2 green-sticker UC8276, Waveshare 4.2 V2/revision 2.2, SSD1677, Sticky V2
-SSD2677, and GDEY029T71H SSD1685. Native-only panels reject pulse controls.
-The maximum drive budget is `drive-cycles` plus the target color's extra
-redrives. Identical images never refill it; a reversal replaces the remaining
-direction. Settled pixels return to HOLD. White reinforcement is disabled by
-default and additional redrives need panel-specific optical calibration.
-
-Asynchronous presentation coalesces queued images and accepts a newer target
-between physical drives. Settling runs as BUSY permits, independently of any
-explicit new-image interval. Duplicate images consume no image slots and do
-not age cleanup. Adaptive cleanup counts actual successful drives, with a
-limit of `cleanup-every * (drive-cycles + max(black-redrives, white-redrives))`;
-these counters estimate exposure, not measured ghosting. At a limit the worker
-cleans without waiting for another presentation.
-
-Mode output separates distinct `frame-count`/`frame-interval-us` from physical
-`scan-count`/`scan-interval-us`, and reports `pulse-transfer-us` and
-`pulse-busy-us` separately. Requested cadence does not guarantee optical settling.
-Panel presets, waveform constraints and native fallback behavior are described
-under [SolarWriter](boards.md#solarwriter), [CrowPanel 4.2](boards.md#elecrow-crowpanel-esp32-s3-42-inch-e-paper),
-[Waveshare 4G E-paper](boards.md#waveshare-4g-e-paper),
-[Sticky](boards.md#seeed-reterminal-sticky), and
-[SSD1685](expansion.reference.md#gdey029t71h-e-paper-ssd1685).
-
-Packet radio devices are datagram endpoints registered by expansion drivers, not
-byte-stream ports. The common radio layer preserves packet metadata such as RSSI
-and optional source/destination IDs. Radio frequency values are Hz by default
-and also accept `k`, `kHz`, `M`, and `MHz` suffixes:
-
-```text
-radio status radio0
-radio config radio0 frequency 433MHz
-radio config radio0 modulation gfsk
-radio send radio0 hello
-radio recv radio0 5000
-```
-
-`rx-gain` controls receiver gain policy. `radio status <name>` lists the modes
-supported by that radio; the radio TUI's `rx gain` row cycles through those
-choices with Left/Right. Changes leave the radio in standby, like other radio
-configuration changes.
-
-| Driver | RX gain modes | Default |
-| --- | --- | --- |
-| SX1262 | `power-saving`, `boosted` | `power-saving` |
-| RFM95W | `power-saving`, `boosted` | `boosted` |
-| RFM69 / RFM69H | `auto`, `g1` through `g6` | `auto` |
-
-```text
-radio config radio0 rx-gain boosted
-radio state radio0 rx
-```
-
-On SX1262 and RFM95W, `boosted` enables the higher-current RX/LNA mode;
-`power-saving` disables that boost. Automatic gain control remains active.
-On RFM69, `auto` enables AGC; `g1` selects maximum LNA gain and `g2` through
-`g6` reduce it by 6, 12, 24, 36, and 48 dB respectively. Fixed gain can reduce
-the receiver's ability to handle strong signals. These settings are not
-transmit power or a common numeric gain scale across radio families.
-`default` restores the driver's default policy. Unsupported modes are rejected.
-
-Profiles avoid partially reconfiguring one end while copying a list of fields.
-`lora-eu868`, `gfsk-eu868`, and `ook-eu868` are built in. Up to eight user
-profiles, including RX gain, are saved in mounted-storage settings and consume
-no idle profile cache. Existing profiles without RX gain use the driver's
-default:
-
-```text
-radio profile list
-radio profile apply radio0 lora-eu868
-radio config radio0 sf 9
-radio profile save radio0 lora-sf9
-radio profile show lora-sf9
-radio profile remove lora-sf9
-```
-
-Like `radio config`, applying a profile leaves the radio in driver standby. If
-the driver rejects a setting, SolarOS attempts to restore the complete prior
-configuration and operating state. A profile does not bypass the driver's
-supported frequency, modulation, power, or packet-size checks. The operator
-remains responsible for regional frequency, transmit-power, and duty-cycle
-rules.
-
-RFM95W radios support FSK, GFSK, MSK, GMSK, OOK, and LoRa. LoRa additionally
-uses `bandwidth`, `sf`, and `coding-rate`. For an RFM95W using the common
-868 MHz profile:
-
-```text
-radio config radio0 frequency 868MHz
-radio config radio0 bandwidth 125000
-radio config radio0 sf 7
-radio config radio0 coding-rate 4/5
-```
-
-`variable=on` selects the normal explicit LoRa header. `variable=off` selects
-implicit-header mode and requires the configured `length` to match on both
-ends. SF6 requires implicit-header mode.
-
-FSK-family and OOK modes use `bitrate`, `deviation`, and a single-side
-`bandwidth`. MSK and GMSK derive deviation as one quarter of bitrate; GFSK and
-GMSK use Gaussian BT=1.0 shaping. RFM95W FSK/OOK packets contain at most 64
-payload bytes, while fixed length zero enables the unlimited FIFO-stream mode.
-
-The POCSAG job configures an attached packet radio for one paging channel,
-filters addresses to one RIC, corrects up to two bad bits per BCH codeword, and
-publishes decoded pages to the universal inbox. Consecutive POCSAG batches are
-kept in one message. For the 448.425 MHz test channel:
-
-```text
-job start pocsag radio 448425000 1200 1841525 alpha
-pocsag status
-inbox list unread
-```
-
-Use `inverted` as the final argument if the transmitter and receiver use
-opposite FSK mark/space polarity. Stopping the job restores the radio's previous
-configuration and state.
-
-To transmit a page, stop the receiver when it uses the same half-duplex radio,
-then send the message. Alphanumeric pages default to function 3; numeric pages
-default to function 0. The optional final argument selects function 0 through 3.
-The previous radio configuration and state are restored after transmission.
-
-```text
-job stop pocsag
-pocsag send radio 448425000 1200 1841525 "SolarOS calling" alpha inverted
-```
+See [Hardware and time commands](commands.hardware.md) for display, sensor,
+expansion, radio, and clock commands.
 
 ## Quick Examples
 

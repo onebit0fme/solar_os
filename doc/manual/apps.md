@@ -259,8 +259,9 @@ Bare `rtsp` opens the playlist view, including an empty list, without connecting
 Direct URLs also work without mounted
 storage, with a list kept only for that session. M3U files are plain text;
 use `rtsp-auth` accounts to keep passwords out of saved URLs.
-`F` toggles fullscreen, hiding the header and controls while retaining aspect-fit
-video or expanding the audio-only oscilloscope to the whole screen. `D` toggles
+`F` toggles fullscreen, using the entire display panel and hiding the header and
+controls while retaining aspect-fit video or expanding the audio-only oscilloscope
+to the whole panel. `D` toggles
 the separate frame diagnostic overlay: received, displayed, network/app drops,
 and displayed frames per second. `Q`, Escape, or the normal application-exit key
 closes playback.
@@ -311,8 +312,6 @@ agent config reasoning medium
 agent config tools confirm
 agent config max-tools 16
 agent
-job start speechd /voices/en-US
-agent --tts
 agent list
 agent resume SLOT
 agent ask How much memory is free on this device?
@@ -326,17 +325,47 @@ after leaving the app or rebooting. `agent delete SLOT` removes one conversation
 without changing provider credentials. Responses uses its saved provider
 continuation ID; Chat Completions uses bounded local history. Slots are `1` to
 `3` on internal flash or `1` to `8` on SD; the oldest is reused when full.
-`agent ask`
-performs one unsaved request but likewise waits for `Esc` or the app-exit key
-after completion, so display-shell output is not immediately replaced by the
-shell screen.
+`agent ask` performs one unsaved foreground request. `Esc` or the app-exit key
+cancels an active request.
+
+### Image input
+
+Use a vision-capable model and add `--image SOURCE` before the question. Sources
+include stored images, `stream:ID` camera frames, `rtsp://` JPEG frames, and the
+image retained with a completed pipeline result:
+
+```text
+agent ask --image /pictures/sample.jpg Describe this picture.
+agent ask --image stream:camera0 What do you see?
+agent ask --image pipeline:1 Describe this processed frame.
+```
+
+Inside a chat, use `/image SOURCE QUESTION`. Up to two images may total 512 KiB.
+See [Agent image questions](agent.md#ask-about-an-image) for formats and ownership.
+
+### Speech output
 
 `agent --tts`, `agent --tts new`, `agent --tts resume SLOT`, and
 `agent --tts ask PROMPT` keep the written answer and also queue the successful
-final model response through the running local PicoTTS `speechd`. Start
-`speechd` with a voice directory first. Status and retry messages, tool calls,
+final model response through local PicoTTS. Select the `speech` package and copy
+a voice folder containing `ta.bin` and `sg.bin` to SD or flash, then start
+`speechd` with that directory:
+
+```text
+job start speechd /voices/en-US
+say "Solar O S is ready"
+agent --tts
+agent --tts ask --image stream:camera0 Describe the scene.
+```
+
+Speech uses the global `audio level` and can wait behind another audio user.
+Status and retry messages, tool calls,
 tool results, confirmations, and intermediate text before a tool call are not
-spoken.
+spoken. The provider supplies text; synthesis and voice selection happen on
+the device. See [Agent speech output](agent.md#speech-output) for voice setup,
+language selection, and troubleshooting.
+
+### Provider settings and tools
 
 Use `agent config key clear` for an endpoint that does not require bearer
 authentication. `agent status` shows configuration, request counters, HTTP
@@ -497,8 +526,10 @@ names are clipped to the available width.
 
 Controls:
 
-- `Left`/`Right` selects a control.
-- `Up`/`Down`, `+`/`-`, or `Enter` adjusts the selected control.
+- In the TUI, `Up`/`Down` selects a setting and `Left`/`Right` changes its value.
+- In the graphical interface, `Left`/`Right` selects a control and
+  `Up`/`Down` changes its value.
+- `+`/`-` changes the selected value and `Enter` cycles through choices where available.
 - `Space` starts or stops output.
 - `Esc`, `Q`, or the app-exit key closes the application.
 
@@ -589,10 +620,10 @@ Usage:
 player [--tui] [file.wav|file.mp3|playlist.m3u]
 ```
 
-Player selects its graphical interface on a graphical shell and its text
-interface on a port shell. `--tui` forces the text interface even when the
-launching shell has graphics. The graphical controls and lists
-adapt to small displays, including 240×64 and 128×64 targets.
+Player opens its graphical interface on the display shell. Port shells use the
+text interface, which is also available on the display with `--tui`. The
+graphical controls and playlists use a smaller font on short displays such as
+120×32.
 
 On a graphical session, `Tab` switches between Play and Playlist. The Play tab
 uses the space above the shared bottom controls for a cassette visualizer by
@@ -687,6 +718,9 @@ history on the Chat tab, which also contains the message/command input. The app
 opens and remains useful offline; network or radio transport jobs connect
 independently.
 
+On small displays, Tab switches between the channel list and the transcript.
+The composer uses one row, and PgUp and PgDn scroll the transcript.
+
 `/leave` removes the current channel or room from Chat's Channels tab and returns
 to that tab. Its local history is retained. Use `/join instance channel` to show
 the room and its previous messages again. Explicit departures survive restart;
@@ -718,12 +752,10 @@ messages and `gateway-sync` consumes only gateway requests. Start it explicitly 
 not disconnect an already-running synchronizer. Incoming messages remain in the
 shared bounded messaging store and publish bounded notifications to the
 universal inbox; reopening the app replays retained conversations from every
-provider. With SD storage, full messages are retained under
-`/.messages/messages.bin`. On
-internal flash, Chat
-restores the compact message copy already retained in `/.inbox/messages.bin`,
-so it consumes no second flash ring. Both backends deduplicate transport replays
-by stable message identity and keep linked Inbox read state aligned.
+provider. Chat saves full messages in `.messages/history.bin` on the volume
+selected at boot. It deduplicates transport replays by stable message identity
+and keeps linked Inbox read state aligned. See [Messaging storage](messaging.md)
+for switching cards or starting fresh.
 
 Unlike `email-sync`, `gateway-sync` takes no interval argument: it waits for Wi-Fi
 and reconnects with exponential backoff while remaining in the running state.
@@ -973,6 +1005,13 @@ selection, clipboard operations, text-size changes, and syntax highlighting for
 known source files. The editor supports files up to 256 KiB on boards with
 PSRAM and 32 KiB on boards without PSRAM. Use `hexedit` for binary files.
 
+`edit` selects highlighting by file extension. It supports C (`.c`, `.h`),
+Python (`.py`, `.pyw`), Lua (`.lua`), and LiveScript (`.sc`). C and LiveScript
+highlighting covers keywords, types, directives, comments, strings, character
+literals, and numbers. LiveScript also highlights shader declarations and vector
+types. Multiline tokens retain their highlighting when scrolling in the display
+editor and port terminals.
+
 Usage:
 
 ```text
@@ -981,12 +1020,13 @@ edit <file>
 
 Controls:
 
-- Arrows move the cursor.
+- Left/Right move the cursor by Unicode code point in UTF-8 text.
+  Up/Down move between lines.
 - `Ctrl+Left`/`Ctrl+Right` move by words.
 - `Shift+Arrows` extend selection.
 - `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V` select all, copy, cut, and paste.
-- `Ctrl+F` or `F3` opens Find. Matches are case-insensitive and wrap at the end
-  of the file.
+- `Ctrl+F` or `F3` opens Find. Enter a UTF-8 query for case-insensitive
+  matching. Search wraps at the end of the file.
 - `Ctrl+S` or `F2` saves in place. `Ctrl+Q`, `Esc`, `F10`, or the app-exit key
   exits. When the file has pending changes, answer `Y` to save and exit or `N`
   to discard the changes and exit.
@@ -1060,6 +1100,9 @@ Icon names are the lowercase, hyphenated Open Iconic names, such as `book`,
 `browser`, `brush`, `calculator`, `clock`, `cog`, `document`, `folder`, `home`,
 `musical-note`, `pencil`, `tablet`, `terminal`, and `wifi`. Legacy numeric IDs
 from 0 through 222 remain accepted for existing configurations.
+On small displays, Launcher uses smaller bitmap labels.
+When the cells are too small for labels, Launcher shows a scrolling list in
+configuration order. Use the up and down arrows to select and Enter to launch.
 
 Commands use the normal SolarOS shell parser, so arguments, aliases, scripts,
 and application availability checks behave exactly as at the prompt. A launched
@@ -1071,6 +1114,8 @@ not open an application returns to the shell so its output remains visible.
 File manager inspired by Midnight Commander. Its normal mode provides two panes
 for copy, move, delete, and launch workflows on mounted storage. Launcher mode
 provides a minimal single-pane application menu suitable for a startup script.
+On small displays, normal mode shows one pane at a time. Use `Tab` to switch
+between the two locations.
 
 Usage:
 
@@ -1094,7 +1139,8 @@ WAV/MP3 to `player`, MPEG-1 `.mpg`/`.mpeg` files to `vplay`, CSV to `sheet`,
 Python and Lua scripts to their runtimes,
 documents to `reader` (or `writer` when Reader is unavailable), and `.gb` ROMs
 to the installed [Game Boy module](app.gameboy.md). NIB disk images open with
-the installed [Apple II Plus module](app.apple2.md). Unknown files fall back to
+the installed [Apple II Plus module](app.apple2.md), and `.rom` files open with
+the installed [Uxn module](app.uxn.md). Unknown files fall back to
 `less` or `edit`. A `.sh` file runs
 through the built-in SolarOS shell. In launcher mode, documents associated with
 Reader open as `reader --pager` for row-aware page navigation.
@@ -1104,6 +1150,14 @@ Controls:
 - Arrows navigate panes.
 - `Tab` switches active pane.
 - `Enter` opens directories or launches known files.
+- `Ctrl+S` or `Alt+S` starts Midnight Commander-style quick search in the active
+  pane. Typing selects matching filename prefixes immediately; `*` and `?` are
+  wildcards, and matching ignores ASCII letter case. Press either shortcut again
+  for the next match, wrapping at the end. Backspace or Delete corrects the
+  pattern; characters with no match are ignored. `Esc` cancels search. Enter
+  ends search and opens the selected item; navigation and function keys end
+  search and perform their usual action. Press the search shortcut twice to
+  reuse that pane's previous pattern.
 - Returning to a parent directory restores the cursor to the directory that
   was just exited.
 - `F3`/`V`, `F4`/`E`, `F5`/`C`, `F6`/`M`, `F7`/`k`/`K`, `F8`/`D`, and `F9`/`Z`
@@ -1127,6 +1181,10 @@ Controls:
 Two-pane FTP file manager. The left pane is local mounted storage. The right
 pane is a remote FTP server. The app uses unencrypted IPv4 FTP and passive data
 connections.
+
+On small displays, FTP and SFTP show one pane at a time. Use Tab to switch
+between local and remote storage. The connection form shows one field at a
+time. Tab advances to the next field, Enter connects, and Esc cancels.
 
 Usage:
 
@@ -1153,6 +1211,12 @@ Controls:
 
 - Up/Down selects an item. `PgUp`/`PgDn` moves by one visible page, and
   Home/End selects the first/last item. `Tab`, Left, and Right switch panes.
+- `Ctrl+S` or `Alt+S` starts the same quick search as Files in the active local
+  or remote listing. Matches are selected while typing, with prefix and `*`/`?`
+  wildcard matching. Repeat the shortcut for the next match; press it twice to
+  reuse that pane's previous pattern. Backspace or Delete corrects the pattern.
+  `Esc` cancels search; Enter opens the selected item. Navigation and function
+  keys end search and perform their usual action.
 - `Space` toggles a mark on the current file or directory and advances to the
   next item, as in Files. Marked items show `*`; each pane shows its mark count.
   Copy, move, and delete use the active pane's marked items, or the current
@@ -1226,6 +1290,9 @@ or the current item if none are marked. Transfers are recursive, show progress,
 retain both pane positions after refresh, and stage downloaded and uploaded
 files before replacement. `q`, `F10`, or the app-exit key closes the
 SSH connection and exits.
+
+`Ctrl+S` and `Alt+S` provide the same incremental filename quick search as Files
+and FTP, including wildcards, next-match cycling, and a previous pattern per pane.
 
 ## flash
 
@@ -1352,33 +1419,45 @@ Controls:
 
 ## email
 
-Receive-only IMAPS client for the configured mailbox. The app shows the
-provider-specific message list while every newly synchronized message is also
-published to the universal inbox and its shared status-bar unread counter.
+Read and send email from the device display or a port terminal. New IMAP
+messages also appear in the universal inbox and count toward its unread badge.
 
-Configure and synchronize the account before opening the app:
+Configure the incoming and outgoing accounts and synchronize the mailbox:
 
 ```text
 wifi on
-email configure imaps://imap.example.com user@example.com app-password INBOX
+email configure imap imaps://imap.example.com user@example.com app-password INBOX
+email configure smtp smtps://smtp.example.com user@example.com app-password
 email sync
 email
 ```
 
-Controls:
+Use `smtp://smtp.example.com` for servers that require STARTTLS on port 587.
+`smtps://` uses implicit TLS on port 465. An optional final `from` address
+overrides the SMTP username as the sender address.
 
+- `Enter` or `Right` opens the highlighted message and marks its universal
+  inbox notification read. The reader fetches the body over IMAP and displays
+  the preview while it loads.
 - `Up`/`Down`, `Page Up`/`Page Down`, `Home`, and `End` navigate.
-- `Enter` or `Right` opens the selected message and marks its universal inbox
-  notification read.
-- `Left`, `Backspace`, or `Esc` returns from a message to the list.
-- `u` toggles the unread-only filter.
-- `m` toggles the selected message between read and unread.
-- `r` refreshes and `q` or the app-exit key exits.
+  `Left`, `Backspace`, or `Esc` returns to the list.
+- `u` filters unread mail, `m` toggles its local read state, and `r`
+  synchronizes the mailbox or reloads the open message.
+- `c` composes a plain-text message. Use `Tab` to switch fields and
+  `Ctrl+S` or `F2` to review the send prompt. Press `y` to submit.
+  Separate up to eight addresses with commas. `Esc` returns to the list
+  and keeps the draft until the app closes.
+- `q` or the app-exit key closes the reader and mailbox list.
 
-The account configuration persists in NVS. The local message list is volatile
-and keeps the newest 32 synchronized messages. This first version displays a
-best-effort text preview; MIME attachments, encoded headers, sending, and
-server-side read flags are not implemented yet.
+The reader decodes common MIME transfer encodings and renders HTML paragraphs,
+lists, tables and link destinations as text. Remote content is never loaded.
+The reader shows inline message text and skips attachments. It can fetch up
+to 256 KiB of message data on PSRAM builds or 32 KiB on other builds, and
+indicates when the visible body reaches that limit.
+
+The incoming and outgoing accounts persist in NVS. The newest 32 synchronized
+messages are indexed in memory. Full bodies are fetched when opened, so
+reading one requires a connection. Read state is local to SolarOS.
 
 ## io
 
@@ -1523,6 +1602,10 @@ app session. With no argument the app selects the first attached radio.
 The `radio` configuration TUI also opens the scanner
 with `s` on a graphical display. From a text-only shell, use
 `session create rfscan display0 radio0` to open it on the device display.
+
+On small displays, RFScan keeps the plot and controls visible with abbreviated
+labels. The line above the plot shows the selected setting. Press `Tab` to
+switch modes, Left/Right to select a control, and Enter to open its editor.
 
 **Channel** plots live RSSI against time. **Time** cycles through 10 seconds,
 1 minute, 10 minutes and 1 hour. Sampling intervals increase with the time
@@ -1697,6 +1780,16 @@ Markdown-backed checklist and category manager. It stores unchecked and checked
 items and supports one level of category folding. A persistent bottom help bar
 shows the available controls, with status or text input directly above it.
 
+Items and category names accept UTF-8 from the local keyboard and port shells.
+Left, Right, Backspace and Delete operate on one Unicode code point at a time.
+Load the appropriate font pack with `setterm font load` for letters missing
+from the built-in font.
+
+Notes allows up to 127 bytes of text per item, heading or preamble line.
+The Markdown heading and checkbox prefixes do not count toward this limit.
+Notes refuses to open a file that contains NUL bytes or exceeds the text, line
+or entry limits. Use Edit or Writer to shorten long entries.
+
 Usage:
 
 ```text
@@ -1719,6 +1812,46 @@ Controls:
   category together with all of its items.
 - `Left`/`Right` collapse/expand a category.
 - `q`, `Esc`, or app-exit key exits.
+
+## photo
+
+Live viewfinder and still capture from a registered JPEG video source or an
+RTSP JPEG camera. The default source is `camera0`; this application requires
+a graphical display and PSRAM. Select the `photo` package group. Local camera
+providers are supplied by the `camera` group; RTSP reception is included on
+Wi-Fi boards and uses the same UDP JPEG transport as the `rtsp` application.
+JPEG frames are limited to 2 megapixels and 512 KiB.
+
+```text
+photo
+photo --fullscreen
+photo camera0 --size 640x480
+photo rtsp://192.168.1.238/media --dir /photos
+photo --key SPACE --dir /photos
+```
+
+Press **Enter** or tap the shutter button to save the currently displayed frame.
+`--key KEY` selects a different logical key, such as `SPACE` or `F1`; Escape,
+the app-exit key, and `f`/`F` are reserved. Press `f` to toggle between the canvas
+viewfinder and the full panel, including circular panels. `--fullscreen` starts
+in full-panel mode. Escape or the app-exit key closes the application.
+The status line reports successful saves and storage errors.
+
+Files are named `photo-000001.jpg`, `photo-000002.jpg`, and so on in the launch
+directory, or in the existing directory selected by `--dir`. Existing files
+are skipped and never replaced. The saved JPEG retains the source resolution
+and encoded bytes; preview resizing does not reduce the captured image.
+
+`--size WIDTHxHEIGHT` requests a native mode from a registered stream and also
+accepts `qvga`/`vga` aliases. Use `camera resolutions` for built-in camera modes.
+RTSP URLs use the remote camera's resolution and do not accept `--size`.
+Autocomplete suggests video sources, options, capture keys, output directories,
+and the selected stream's advertised default dimensions without opening it.
+
+Preview acquisition, decoding, and saving run on a worker, with a preview rate
+limit of 10 frames per second. Actual speed depends on the source and display.
+Suspending releases the source; resuming opens it again. Exclusive sources
+cannot be shared with another camera owner such as `rtspd` or `cam-webd`.
 
 ## plot
 
@@ -1756,7 +1889,7 @@ Controls:
 ## playground
 
 Browse the configured community catalog as a foldable category tree, search
-applications, and install, update, uninstall, or run Python and Lua scripts.
+applications, and install, update, uninstall, or run Python, Lua, LiveScript, and C apps.
 
 Usage:
 
@@ -1789,12 +1922,11 @@ The shell subcommands use the local catalog for browsing and installation:
 `refresh` downloads and saves it, `reload` loads that saved copy without network
 access, `search` prints matches, and `install` downloads and verifies an
 application by ID. `run` reads an installed application's own manifest, so it
-does not require a catalog reload. It launches the declared Python or Lua
-runtime without creating a Playground session. Installation also adds the app
+does not require a catalog reload. It launches the declared runtime from the
+shell. Install LiveScript with `pkg install livescript` on supported firmware. Installation also adds the app
 ID to the managed `/.shell/playground` aliases, so `qr-share --file
 /notes/wifi.txt` is equivalent to `playground run qr-share --file
-/notes/wifi.txt`. Uninstalling removes the generated alias. Arguments are
-forwarded unchanged to the selected script. Opening the TUI reloads the saved
+/notes/wifi.txt`. Uninstalling removes the generated alias. Python and Lua accept script arguments. Opening the TUI reloads the saved
 catalog automatically and does not refresh it. At the top-level catalog tree,
 `Esc`, `q`, and the app-exit key exit Playground.
 
@@ -1821,7 +1953,12 @@ Usage:
 python
 python file.py [args...]
 python file.mpy [args...]
+python --headless file.py [args...]
 ```
+
+`--headless` runs the file without opening a foreground app. The calling shell
+receives the script's output and exit status. In a shell or startup script, the
+following line runs after Python exits.
 
 Controls:
 
@@ -1848,6 +1985,9 @@ Controls:
 
 - `Up`/`Down` scroll by layout row, or page when `--pager` is active.
 - `Page Up`/`Page Down` page with the same precise row overlap.
+- In an EPUB, pressing `Up` or `Page Up` at the top of a chapter opens the end
+  of the previous chapter. Pressing `Down` or `Page Down` at the bottom opens
+  the start of the next chapter.
 - `Home`/`End` jump to start/end.
 - `+`/`-` adjust zoom.
 - `Ctrl+F` or `/` opens Find. `F3` or `n` jumps to the next
@@ -1870,11 +2010,13 @@ writer [file.md]
 
 Without a path, Writer opens an untitled document and asks for a path on the
 first save. Existing files larger than 256 KiB are rejected without changing
-them. If saving fails, Writer preserves the previous saved file. Cursor
-position, zoom, and recovery snapshots are stored under `.writer` on the active
-persistent storage root. Writer offers a differing recovery snapshot when the
-document is opened again. Recovery uses `R` to recover, `D` to discard the snapshot, or `C`
-to cancel; the unsaved-changes dialog similarly uses `S`, `D`, and `C`.
+them. If saving fails, Writer preserves the previous saved file. Writer stores
+the cursor position, scroll position, zoom, and recovery snapshots under
+`.writer` on the active persistent storage root. On reopen or recovery, Writer
+adjusts saved positions to UTF-8 character boundaries if the text has changed.
+The recovery dialog uses `R` to recover, `D` to discard the snapshot, and `C`
+to cancel. The unsaved-changes dialog uses `S` to save, `D` to discard, and `C`
+to cancel.
 
 Controls:
 
@@ -1891,6 +2033,8 @@ Controls:
   from the editor it exits, using the save/discard/cancel prompt when dirty.
 - `Ctrl+F` opens Find and `F3` jumps to the next case-insensitive match,
   wrapping at the end. `Ctrl+R` prompts for find and replacement text.
+  Find and Replace accept UTF-8. Long text in these dialogs, Save As, and the
+  title bar is clipped at whole character boundaries.
 - `Ctrl+S` saves, `Ctrl+Z`/`Ctrl+Y` undo and redo, and `Ctrl++`/`Ctrl+-` adjust
   zoom.
 - `Esc` and the app-exit key open the save/discard/cancel prompt when the
@@ -2004,16 +2148,18 @@ Controls:
 Open the native synthesizer and sound designer:
 
 ```text
-synth [--headless]
+synth [--headless|--tabs]
 ```
 
 The app uses the same eight-voice fixed-point engine exposed to Python and Lua,
 but keyboard and MIDI events reach it directly. On a display, the default
 graphical interface provides the complete editor described below. `--headless`
 suppresses graphical rendering while keeping the same note keys, editing keys,
-published parameters, control bindings, and MIDI input active. This permits use
-from a port shell on a headless board after a playback device such as the LEDC
-PWM audio expansion has been attached. Its Play tab contains the waveform,
+published parameters, control bindings, and MIDI input active. Port shells
+require `synth --headless` for a direct launch. Use `session create synth display0`
+from a port shell to open the editor on `display0`. A headless board can use
+Synth once a playback device such as the LEDC PWM audio expansion is attached.
+The editor's Play tab contains the waveform,
 envelope, volume, ADSR, and piano controls. The Wave tab is a graphical
 wavetable editor with selectable 16, 32, or 64-point resolution;
 edits reshape held notes immediately while the piano remains playable, and
@@ -2024,11 +2170,16 @@ adds a second per-note source with waveform, octave, fine detune, and unity-safe
 mix controls. Both oscillators share the filter and envelopes. The Preset tab
 provides eight factory sounds and eight persistent user slots. User presets
 capture both oscillators, both envelopes, the filter, mono/poly mode, glide,
-and the complete custom wavetable. The Glide tab provides polyphonic or
-monophonic last-note playback, a hold mode for toggle-style piano keys, and
-portamento. Hold is session performance state and is not part of a preset. The
-display also reports active voices, output sample rate, and audio errors. The
-volume button changes the shared SolarOS speaker volume.
+and the complete custom wavetable. The **Perform** tab provides polyphonic or
+monophonic last-note playback, Hold, Glide, Harmony, and an arpeggiator. Hold,
+Harmony, and arp settings apply across tabs for the current Synth session.
+Audio errors appear in the header. The volume button changes the shared
+SolarOS speaker volume.
+
+`synth --tabs` starts with tab-selection buttons in place of the on-screen
+piano. The Oscilloscope tab displays the live output PCM trace, peak and RMS
+levels, sample rate, and the time span of the captured samples. The trace
+updates as new PCM samples arrive.
 
 On display targets smaller than 240 pixels wide or 200 pixels high, Synth
 automatically replaces the full editor with a parameter HUD. The selected
@@ -2039,8 +2190,9 @@ remain active. External parameter/control changes focus the changed parameter
 until the next local navigation action, which makes a 128-by-64 SH1106 or
 SSD1306 useful as a synthesizer appliance display. After attaching it as
 `oled0`, open Synth on that target with `session create synth oled0`.
-During active playing, compact displays defer visualization until note input is
-quiet so synchronous display transfers cannot take priority over new notes.
+Screen transfers run in a separate worker while Synth handles notes and arp
+timing. Compact displays defer parameter redraws until note input is quiet.
+The live PCM trace follows incoming audio samples.
 MIDI notes highlight the matching pitch class on the on-screen piano just like
 physical note keys.
 
@@ -2049,16 +2201,41 @@ Controls:
 - `A W S E D F T G Y/Z H U J K` play one chromatic octave. The positions are
   physical, so the `Y` position is the `Z` key on a German keyboard. Note input
   remains active on all tabs.
-- `Tab` cycles through Play, Filter, Wave, Oscillator 2, Glide, and Presets.
-  Number keys `1` through `6` select those tabs in that order.
-- `X` hides or shows the on-screen piano keyboard on every tab. When it is
-  hidden, the tab's knobs, graphs, panels, or preset list use the freed space;
-  the physical note keys and MIDI input remain active.
-- On Glide, select Hold and use `Up` or `Enter` to enable it. Each physical or
-  terminal piano-key press then toggles its note on or off, and releasing the
-  key does not stop the note. Use `Down` or `Enter` to disable hold and release
-  all latched app-key notes. MIDI Note On, Note Off, and sustain keep their
-  normal behavior.
+- `Tab` cycles through Play, Filter, Wave, Oscillator 2, Perform, Presets, and
+  Oscilloscope. Number keys `1` through `7` select those tabs in that order.
+- `X` switches the bottom panel between the on-screen piano and tab-selection
+  buttons. Tap or click a button to select its tab. Physical note keys and MIDI
+  input remain active in either mode.
+- The selector has eight buttons. `8 Keys`, or the `8` key, returns to the
+  piano while keeping the current tab selected.
+- After opening the piano, tap **Tabs** in the top-right corner to bring the
+  tab buttons back. Tap a waveform, envelope segment, or knob to select it,
+  then drag up or down to adjust it. Press and slide across the piano to play.
+  Lift your finger to release the note when Hold is off.
+- On Wave, draw directly in the graph to reshape the wavetable. Tap Baseline
+  or the point count to focus it, then drag or use `Up`/`Down` to adjust it.
+- In Presets, tap **Factory** or **User**, or use `Left`/`Right` to switch banks.
+  Tap a slot or move with `Up`/`Down`, then press `Enter` to load it. The User
+  bank has **Load** and **Save** buttons. `V` saves to the selected user slot.
+- On Perform, `Left`/`Right` selects a control and `Up`/`Down` adjusts it.
+  Tap a control to focus it and drag vertically to adjust it. Press `Enter`
+  with Arp selected to cycle **Off**, **Up**, **Down**, **Up/Down**, and
+  **Random**.
+- Hold latches piano notes from touch, physical keys, and terminal keys.
+  Press a latched note again to release it, or turn Hold off to release them
+  all. Incoming MIDI uses its own sustain pedal.
+- Harmony adds a Fifth, Octave, Major triad, or Minor triad above each root in
+  Poly mode. Arp cycles through held roots in Up, Down, or Up/Down order.
+  Random chooses a held pitch at each step.
+  Tempo ranges from 40 to 300 BPM, with quarter, eighth, and sixteenth-note
+  divisions. The defaults are 120 BPM and eighth notes. With both features
+  enabled, each arp step plays the selected harmony. The arpeggiator includes
+  notes latched by Hold or sustained by MIDI. Gate sets the sounding portion
+  of each step from 10 to 100 percent, with a default of 75 percent. In Mono,
+  Glide carries the pitch between arp steps while Gate shapes each note.
+  The strip above the arp controls shows one 4/4 bar as 16 boxes grouped by
+  beat. It aligns with the outer edges of the tab buttons. The highlight
+  advances four boxes for quarter notes, two for eighths, and one for sixteenths.
 - On Play, `Left`/`Right` selects the waveform, global volume, or an ADSR knob;
   `Up`/`Down` changes it, and `+`/`-` changes note velocity.
 - On Wave, `Left`/`Right` moves the edit cursor and `Up`/`Down` changes the
@@ -2146,8 +2323,9 @@ Graphical image viewer. It supports the image formats compiled into the current
 firmware, including common PNG/JPEG/GIF/WebP paths and automatic animated GIF
 playback when the media package is enabled. Images are decoded as RGB on a
 negotiated indexed-color display and as grayscale on a one-bit display. In the
-default fit mode, JPEG color conversion writes display-sized output directly,
-so a large source photograph does not require a full-size RGB destination.
+default fit mode, JPEG decoding produces a display-sized raster for both
+color and monochrome displays. Actual size uses the full decoded raster and
+requires more memory.
 
 Usage:
 
@@ -2158,9 +2336,9 @@ view [-fit|-actual] <image>
 Controls:
 
 - Arrows pan.
-- `f` toggles fit/actual mode. Fit mode scales the image up or down to the screen.
+- `f` toggles fullscreen, using the entire display panel instead of the canvas.
 - `0` selects actual size.
-- `1` selects fit-to-screen.
+- `1` selects fit-to-screen, scaling the image up or down to the current viewport.
 - `Esc` or app-exit key exits.
 
 ## vplay
@@ -2170,9 +2348,10 @@ The bottom controls show playback status and elapsed time above the volume bar;
 full screen hides the controls and time. The middle Stop/Play icon indicates
 pause while paused.
 
-The viewport and controls adapt to small targets, including 240×64 displays.
-Full screen uses the entire display for video. The minimum target size is
-84×48 pixels.
+The viewport and controls adapt to small targets, including 120×32 displays.
+If the controls leave too little room for video, playback uses the whole
+canvas and keyboard controls remain available. Video playback requires a
+canvas at least 8×8 pixels.
 
 Usage:
 
@@ -2202,7 +2381,8 @@ Controls:
   Changes save to M3U immediately.
 - The shared Previous, Rewind, Stop/Play, Forward, and Next buttons provide
   the same actions when clicked or tapped.
-- `f` toggles full screen, hiding the header, volume strip, and transport buttons.
+- `f` toggles full screen, using the entire display panel and hiding the header,
+  volume strip, and transport buttons.
 - `0` selects actual size and `1` selects fit.
   Actual-size video larger than the viewport is cropped centrally.
 - `d` toggles frame/timing log diagnostics.
@@ -2239,13 +2419,15 @@ sketch
 sketch file.png
 ```
 
-Sketch requires at least 200×200 pixels. On smaller targets it reports that
-the display resolution is too low and returns to the shell.
+Below 200 pixels on either axis, Sketch uses a compact toolbar and keeps
+the rest of the display for the canvas. Use the arrow keys to move the
+cursor and Space to start or end a stroke. Keys `1` through `4` select
+the color, `T` cycles the pattern, and `[` and `]` change the brush width.
+`S` saves, `O` opens a PNG, and `I` imports an image.
 
-Sketch is intentionally not gated on a pointer hardware capability. If no ready
-absolute or relative pointer is registered when the app starts, a popup explains
-that a pointer can be attached at any time. Press Enter or Esc to dismiss it;
-the first attached pointer is accepted without restarting the app.
+In the full layout, Sketch shows a popup if a pointer is unavailable at
+startup. Press Enter or Esc to dismiss it. The app accepts an attached
+pointer without restarting.
 
 Controls:
 
@@ -2273,15 +2455,19 @@ Controls:
 
 ## web
 
-Simple graphical web browser for lightweight HTML pages. It shares document and
-image rendering infrastructure with `reader` where possible. Embedded and
+Graphical browser for lightweight HTML pages, with an editable address bar,
+Back, Forward, Reload/Stop, Go, pointer navigation, and text zoom. Embedded and
 direct PNG, JPEG, GIF, and WebP images retain color on indexed-color displays;
-one-bit displays keep the grayscale decode and dither path. Direct MJPEG URLs
-are shown as live video using the same JPEG renderer.
+one-bit displays use grayscale decoding and dithering. Direct MJPEG URLs are
+shown as live video.
+
+On short displays, Web keeps navigation and the address on one line to
+leave room for the page. Press `Ctrl+L` to edit the URL and Enter to open it.
 
 Usage:
 
 ```text
+web
 web http://host/
 web https://host/path
 web http://camera-host/camera.mjpeg
@@ -2290,32 +2476,49 @@ web http://camera-host/camera.mjpeg
 MJPEG playback uses a bounded 512 KiB assembly buffer and a single pending
 decoded frame. If decoding or display presentation falls behind the source,
 `web` drops the stale pending frame and keeps the newest one instead of growing
-latency or memory use. Reload, Back, Forward, and app exit cancel the active
+latency or memory use. Stop, Back, Forward, Go, and app exit cancel the active
 HTTP stream. The stream inherits the security properties of its URL; plain
 HTTP provides no encryption or peer authentication.
 
 Controls:
 
-- The top toolbar provides Back, Reload, and Forward. Pointer or touch presses
-  activate the toolbar and open links or form controls directly.
-- `Left` or `b` goes back, `Right` or `f` goes forward, and `r` reloads while
-  retaining the current reading position.
+- The top navigation bar provides Back, Forward, Reload/Stop, an editable
+  address field, and Go. Reload becomes Stop while a page loads or an MJPEG
+  stream runs. Stop cancels the request and retains the last displayed video frame.
+- Launch `web` without a URL to enter an address. Click the address field or
+  press `Ctrl+L` to select its contents. Type a URL, then press Enter or Go to
+  open it. Addresses without a scheme use `http://`. Arrow keys, Home, End,
+  Backspace, and Delete edit the address; `Ctrl+A` selects it, `Ctrl+U` clears
+  it, and Esc restores the current URL.
+- Touch, mouse, and trackball pointers activate navigation buttons, links, and
+  form controls. Relative pointers show a cursor; touch uses the contact position.
+  A source assigned to [pointer-arrows](jobs.reference.md#pointer-arrows) sends
+  arrow keys instead; run `job stop pointer-arrows` to use it as a pointer.
+- `Left` or `b` goes back and `Right` or `f` goes forward. `r` reloads while
+  retaining the current reading position, or stops an active request.
 - `Up`/`Down` or `k`/`j` scroll one rendered line. Page Up/Page Down, Home,
   and End provide larger movement.
 - `n` or Tab selects the next link or form control; `p` selects the previous
   one. Selection stops at each end, and Enter activates it.
 - Links and plain page text use the same font size. Links remain underlined,
   headings remain bold, and `+`/`-` or `Ctrl++`/`Ctrl+-` reflow page text
-  through the same five zoom levels as Reader.
+  through the same five zoom levels as Reader. `Ctrl++`/`Ctrl+-` also works while
+  editing an address or form field. Zoom changes text size; direct images and
+  MJPEG video are not zoomed.
 - `Ctrl+F` opens Find and `F3` jumps to the next case-insensitive match in
   rendered page text, wrapping at the end.
-- `Esc` or app-exit key exits.
+- `Esc` cancels address, search, or form editing first; otherwise it exits.
+  The app-exit key exits from any view.
+
+Page navigation shortcuts apply when the page has keyboard focus. While editing
+the address, Tab returns focus to the page without opening the edited URL.
 
 ## zoo
 
 Browse the hosted model zoo and install complete model bundles on mounted SD
 or flash storage. The text interface works on the display and VT100 port shells.
-It requires the Zoo package, ESP32-S3, PSRAM, and networking.
+It requires the Zoo package, ESP32-S3, and PSRAM. Networking is needed to refresh
+the catalog or download a bundle; browsing and removing installed bundles work offline.
 
 ```text
 zoo
@@ -2323,21 +2526,39 @@ zoo refresh
 zoo source [HTTPS-CATALOG-URL|reset]
 zoo storage [sd|flash]
 zoo install ID VERSION
+zoo installed
+zoo remove ID VERSION
 ```
 
-The default source is `https://solar-os.eu/zoo/catalog.json`. The first launch
-fetches it; later launches use the cached catalog. `r` refreshes the cache.
-Up/Down and Page Up/Page Down select entries, Enter opens details, Alt+S searches,
-and `d` downloads the selected version. Arrows and page keys scroll long details.
-`*` marks an installed bundle and `!`
-marks an incompatible entry. `c` or Esc cancels a running operation. `q` or Esc returns
-from details or exits the browser; the app-exit key exits from either view.
+The default source is `https://solar-os.eu/zoo/catalog-v2.json`. Zoo opens immediately
+using its cached catalog and installed inventory. Press `r` or run `zoo refresh`
+to fetch the catalog, including on first use. Models are grouped into folders by
+execution target and backend, such as `esp32s3 (espdl)` and `hx6538 (himax)`.
+Explicit source preferences are preserved; use `zoo source reset` to switch an
+older saved source to the current default. The legacy `catalog.json` endpoint
+continues to serve ESP-DL entries for older clients.
+The browser uses the same expandable tree and dialogs as `pkg`. Up/Down and
+Page Up/Page Down select entries; Enter toggles a target folder or opens model
+details. Right expands a folder or opens details. Left selects the parent folder,
+collapses a selected folder, or returns from details. `/` or Alt+S searches, and
+`t` toggles installed models only. `i` installs the selected version and `u` removes
+its stored bundle; both ask for confirmation. The older `d` download and `x` remove
+shortcuts also work. `zoo remove ID VERSION` removes a bundle directly. Unload
+resident ESP-DL models before removing their bundles. Arrows and page keys scroll
+long details. `[I]` marks an installed bundle and `[!]` marks an incompatible entry.
+Esc or `c` cancels a running operation. Enter or Esc closes the result dialog.
+`q` or Esc returns from details to the tree, then exits; the app-exit key exits
+from any view. Alt+Enter toggles fullscreen, which uses all available content rows.
 
 Source and storage preferences persist. Without an explicit storage preference,
 Zoo uses mounted SD, then flash. Files are stored under `dl/zoo/` on that volume;
 each installed bundle is in `models/ID/VERSION/`. Downloads are streamed to storage,
 checked against archive, manifest, model, and asset hashes, and installed through
 a staged directory swap. Interrupted downloads preserve the previous installation.
+The installed inventory is rebuilt from local manifests and installation receipts.
+It remains available if the cached catalog is missing, a repository removes a model,
+or the configured source changes. `zoo installed` lists installed versions and paths
+without contacting the repository.
 
 The browser shows task, modality, result adapter, license, validation status, and
 reported free-memory requirements. Runtime compatibility is not a
@@ -2345,7 +2566,10 @@ device inference test, and unreported memory remains unknown. The device accepts
 catalogs up to 512 KiB and 256 entries; larger catalogs fail without replacing the
 cache. Installation also needs enough storage for the ZIP and extracted files.
 
-Installation does not load a model. Use the displayed `bundle.json` path with
+Installation downloads a bundle to storage. Himax downloads do not program or
+select an accelerator model; use [Himax model management](himax-models.md) for that separate step.
+Removing a bundle never erases a model from accelerator flash.
+For ESP-DL, use the displayed `bundle.json` path with
 `model bundle PATH` or the native, Python, or Lua inference APIs. Loaded models
 remain resident until explicitly unloaded or the device reboots. See
 [Model bundles](model-bundles.md) for inputs, results, and execution, and

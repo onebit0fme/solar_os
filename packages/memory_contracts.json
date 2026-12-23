@@ -8,6 +8,20 @@
     "vendor": "src/vendor and modules/*/main/vendor retain upstream contracts; linked SDK adapters or guest port shims handle their allocations."
   },
   "exceptions": {
+    "modules/c64/main/c64.cpp": {
+      "calls": {
+        "new": 1
+      },
+      "reason": "Placement construction only, in checked host-memory-service storage. The guest is destroyed before its tracked host allocation is freed."
+    },
+    "modules/experimental/tinycc/native-qemu/main/main.c": {
+      "calls": {
+        "heap_caps_aligned_alloc": 1,
+        "heap_caps_calloc": 1,
+        "xTaskCreateStaticPinnedToCore": 1
+      },
+      "reason": "Standalone ESP-IDF emulator harness implements the SolarOS memory/thread host tables under test. PSRAM ELF buffers and internal worker stacks stay pinned; joins delete worker tasks before freeing their stacks. This harness is not linked into SolarOS firmware."
+    },
     "src/apps/solar_os_writer_buffer.c": {
       "calls": {
         "malloc": 1
@@ -180,13 +194,7 @@
       },
       "reason": "Capability routing and retry implementation; SDK entry points break wrapper recursion."
     },
-    "src/services/solar_os_meshcore.cpp": {
-      "calls": {
-        "new": 1
-      },
-      "reason": "Placement new into tagged owned memory; creates no additional allocation."
-    },
-    "src/services/solar_os_native.c": {
+    "src/services/solar_os_system_api.c": {
       "calls": {
         "xTaskCreateStaticPinnedToCore": 1
       },

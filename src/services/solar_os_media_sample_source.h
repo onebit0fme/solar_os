@@ -1,0 +1,7 @@
+#pragma once
+#include "solar_os_media_sample.h"
+/* Read one owned encoded image from a resolved file, stream:ID, rtsp://URL, or
+ * pipeline:ID. Stream/network sources and leases are closed before returning.
+ * A pipeline snapshot shares immutable storage with its matching result. */
+esp_err_t solar_os_media_sample_source_read(const char *source,
+    const solar_os_media_sample_source_options_t *options, solar_os_media_sample_t **out);

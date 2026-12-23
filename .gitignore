@@ -6,6 +6,7 @@ fonts/build/*
 fonts/build/u8g2/*
 !fonts/build/u8g2/u8g2_font_solar_os_default_*_tf.c
 generated/
+!/src/services/generated/
 sdkconfig
 sdkconfig.old
 sdkconfig.*
@@ -23,9 +24,11 @@ scripts/__pycache__/
 tests/__pycache__/
 tests/hil/__pycache__/
 modules/experimental/*/__pycache__/
+modules/experimental/tinycc/differential/__pycache__/
 modules/espdl/__pycache__/
 modules/jet/__pycache__/
 modules/robot/__pycache__/
+modules/aogmaneo/__pycache__/
 tests/host/ble_nimble_test
 tests/host/gpio_matrix_test
 tests/host/ble_multi_peer_test
@@ -35,6 +38,8 @@ tests/host/rtc_pcf8563_test
 tests/host/nmea_test
 tests/host/nmea_gnss_test
 tests/host/shell_table_test
+tests/host/font_packs_test
+tests/host/keyboard_layout_switch_test
 tests/host/io_layout_test
 tests/host/io_layout_can_test
 tests/host/batmon_job_test
@@ -86,8 +91,10 @@ tests/host/tensor_image_test
 tests/host/tensor_image_lua_test
 tests/host/model_bundle_test
 tests/host/zoo_test
+tests/host/himax_model_test
 examples/python/__pycache__/
 /tests/host/inference_lua_json_test
+/tests/host/qemu_input_test
 /tests/host/pipeline_test
 /tests/host/pipeline_lua_test
 /tests/host/jobs_admission_test
@@ -122,3 +129,15 @@ tests/host/sticky_display_test
 /protocol/sc2/build/
 
 /tests/host/stream_test
+/qemu-storage/
+tests/host/reticulum_hdlc_test
+tests/host/reticulum_lora_frame_test
+tests/host/reticulum_job_test
+tests/host/reticulum_service_test
+/tests/host/reticulum_obj/
+tests/host/lxmf_format_test
+tests/host/lxmf_stamp_test
+tests/host/lxmf_sync_test
+tests/host/uxn_core_test
+tests/host/uxn_workspace_test
+tests/host/uxn_adapter_test

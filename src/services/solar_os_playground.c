@@ -1,4 +1,5 @@
 #include "solar_os_playground.h"
+#include "solar_os_playground_build.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -14,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
+#include "solar_os_app_registry.h"
 #include "solar_os_board_caps.h"
 #include "solar_os_config.h"
 #include "solar_os_crypto.h"
@@ -31,7 +33,11 @@
 #define PLAYGROUND_NVS_SOURCE_KEY "source"
 #define PLAYGROUND_NVS_STORAGE_KEY "storage"
 #define PLAYGROUND_SCHEMA "solaros.playground.catalog"
-#define PLAYGROUND_SCHEMA_VERSION 1U
+#define PLAYGROUND_SCHEMA_VERSION 3U
+#define PLAYGROUND_C_SOURCE \
+    "https://raw.githubusercontent.com/nilseuropa/solar_os_playground/main/dist/catalog-v3.json"
+#define PLAYGROUND_LIVESCRIPT_SOURCE \
+    "https://raw.githubusercontent.com/nilseuropa/solar_os_playground/main/dist/catalog-v2.json"
 #define PLAYGROUND_CATALOG_MAX (256U * 1024U)
 #define PLAYGROUND_PACKAGE_MAX (2U * 1024U * 1024U)
 #define PLAYGROUND_EXTRACTED_MAX (8U * 1024U * 1024U)
@@ -100,7 +106,7 @@ static solar_os_playground_target_t playground_storage =
     SOLAR_OS_PLAYGROUND_TARGET_FLASH;
 static bool playground_initialized;
 static bool playground_catalog_ready;
-static bool playground_refresh_active;
+static bool playground_transaction_active;
 static uint32_t playground_source_generation;
 static solar_os_http_request_t *playground_active_request;
 static uint32_t playground_request_users;
@@ -108,9 +114,34 @@ static uint32_t playground_cancel_generation;
 
 static esp_err_t playground_sync_aliases(void);
 
+/* Catalog deletion and package changes can touch the same directory tree. */
+static bool playground_begin_transaction(void)
+{
+    portENTER_CRITICAL(&playground_lock);
+    const bool available = !playground_transaction_active;
+    if (available) playground_transaction_active = true;
+    portEXIT_CRITICAL(&playground_lock);
+    return available;
+}
+
+static void playground_end_transaction(void)
+{
+    portENTER_CRITICAL(&playground_lock);
+    playground_transaction_active = false;
+    portEXIT_CRITICAL(&playground_lock);
+}
+
+static bool playground_operation_cancelled(const volatile bool *cancel, uint32_t generation)
+{
+    portENTER_CRITICAL(&playground_lock);
+    const bool cancelled = generation != playground_cancel_generation;
+    portEXIT_CRITICAL(&playground_lock);
+    return cancelled || (cancel && *cancel);
+}
+
 static void playground_report(solar_os_playground_progress_fn callback,
                               void *user,
-                              solar_os_playground_progress_t *progress)
+                              const solar_os_playground_progress_t *progress)
 {
     if (callback != NULL && progress != NULL) {
         callback(progress, user);
@@ -188,7 +219,6 @@ static esp_err_t playground_catalog_fetch_url(const char *source,
 {
     static const char raw_prefix[] =
         "https://raw.githubusercontent.com/";
-    static const char catalog_suffix[] = "/dist/catalog.json";
     if (source == NULL || fetch_url == NULL || fetch_url_len == 0U ||
         uses_github_api == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -203,25 +233,24 @@ static esp_err_t playground_catalog_fetch_url(const char *source,
             repository != NULL ? strchr(repository, '/') : NULL;
         const char *ref =
             repository_end != NULL ? repository_end + 1U : NULL;
-        const size_t ref_and_suffix_len = ref != NULL ? strlen(ref) : 0U;
-        const size_t suffix_len = strlen(catalog_suffix);
+        const char *suffix = ref != NULL ? strstr(ref, "/dist/") : NULL;
+        const size_t ref_len = suffix != NULL ? (size_t)(suffix - ref) : 0U;
         if (owner_end != NULL && owner_end != owner && repository_end != NULL &&
-            repository_end != repository && ref_and_suffix_len > suffix_len &&
-            strcmp(ref + ref_and_suffix_len - suffix_len,
-                   catalog_suffix) == 0) {
-            const size_t ref_len = ref_and_suffix_len - suffix_len;
+            repository_end != repository && ref_len > 0U &&
+            (strcmp(suffix, "/dist/catalog.json") == 0 ||
+             strcmp(suffix, "/dist/catalog-v2.json") == 0)) {
             if (memchr(ref, '/', ref_len) == NULL &&
                 memchr(ref, '?', ref_len) == NULL &&
                 memchr(ref, '#', ref_len) == NULL) {
                 const int written = snprintf(
                     fetch_url,
                     fetch_url_len,
-                    "https://api.github.com/repos/%.*s/%.*s/contents/"
-                    "dist/catalog.json?ref=%.*s",
+                    "https://api.github.com/repos/%.*s/%.*s/contents%s?ref=%.*s",
                     (int)(owner_end - owner),
                     owner,
                     (int)(repository_end - repository),
                     repository,
+                    suffix,
                     (int)ref_len,
                     ref);
                 if (written < 0 || (size_t)written >= fetch_url_len) {
@@ -279,23 +308,38 @@ static bool playground_relative_path_valid(const char *path)
     return true;
 }
 
-static bool playground_runtime_available(solar_os_playground_runtime_t runtime)
+bool solar_os_playground_runtime_available(solar_os_playground_runtime_t runtime)
 {
-    switch (runtime) {
-    case SOLAR_OS_PLAYGROUND_RUNTIME_PYTHON:
-#if SOLAR_OS_PACKAGE_APP_PYTHON
-        return true;
+    if (runtime == SOLAR_OS_PLAYGROUND_RUNTIME_LIVESCRIPT ||
+        runtime == SOLAR_OS_PLAYGROUND_RUNTIME_C) {
+#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+        return solar_os_playground_compiler_available(runtime);
 #else
         return false;
 #endif
-    case SOLAR_OS_PLAYGROUND_RUNTIME_LUA:
-#if SOLAR_OS_PACKAGE_APP_LUA
-        return true;
-#else
+    }
+    if (runtime != SOLAR_OS_PLAYGROUND_RUNTIME_PYTHON &&
+        runtime != SOLAR_OS_PLAYGROUND_RUNTIME_LUA) {
         return false;
-#endif
-    default:
-        return false;
+    }
+    const solar_os_app_registry_entry_t *entry =
+        solar_os_app_registry_find(solar_os_playground_runtime_name(runtime));
+    return entry != NULL && entry->app != NULL;
+}
+
+static void playground_check_runtime(solar_os_playground_app_info_t *app)
+{
+    if (app->compatible && !solar_os_playground_runtime_available(app->runtime)) {
+        app->compatible = false;
+        const char *message = "python unavailable";
+        if (app->runtime == SOLAR_OS_PLAYGROUND_RUNTIME_LIVESCRIPT) {
+            message = "LiveScript unavailable (pkg install livescript)";
+        } else if (app->runtime == SOLAR_OS_PLAYGROUND_RUNTIME_C) {
+            message = "C compiler unavailable (pkg install cc)";
+        } else if (app->runtime == SOLAR_OS_PLAYGROUND_RUNTIME_LUA) {
+            message = "Lua unavailable (pkg install lua)";
+        }
+        strlcpy(app->incompatibility, message, sizeof(app->incompatibility));
     }
 }
 
@@ -500,7 +544,7 @@ static esp_err_t playground_download(
         }
     }
     if (err == ESP_OK && response.status_code != 200) {
-        err = ESP_ERR_NOT_FOUND;
+        err = response.status_code == 404 ? ESP_ERR_NOT_FOUND : ESP_ERR_INVALID_RESPONSE;
     }
     if (cancel != NULL && *cancel) {
         err = ESP_ERR_INVALID_STATE;
@@ -531,7 +575,26 @@ static esp_err_t playground_parse_runtime(
         *runtime = SOLAR_OS_PLAYGROUND_RUNTIME_LUA;
         return ESP_OK;
     }
+    if (strcmp(name, "livescript") == 0) {
+        *runtime = SOLAR_OS_PLAYGROUND_RUNTIME_LIVESCRIPT;
+        return ESP_OK;
+    }
+    if (strcmp(name, "c") == 0) {
+        *runtime = SOLAR_OS_PLAYGROUND_RUNTIME_C;
+        return ESP_OK;
+    }
     return ESP_ERR_INVALID_RESPONSE;
+}
+
+static bool playground_entry_valid(solar_os_playground_runtime_t runtime,
+                                    const char *entry)
+{
+    const char *suffix = strrchr(entry, '.');
+    return suffix != NULL && playground_relative_path_valid(entry) &&
+           ((runtime == SOLAR_OS_PLAYGROUND_RUNTIME_PYTHON && strcmp(suffix, ".py") == 0) ||
+            (runtime == SOLAR_OS_PLAYGROUND_RUNTIME_LUA && strcmp(suffix, ".lua") == 0) ||
+            (runtime == SOLAR_OS_PLAYGROUND_RUNTIME_LIVESCRIPT && strcmp(suffix, ".sc") == 0) ||
+            (runtime == SOLAR_OS_PLAYGROUND_RUNTIME_C && strcmp(suffix, ".elf") == 0));
 }
 
 static esp_err_t playground_parse_category(
@@ -642,13 +705,7 @@ static esp_err_t playground_parse_app(
     }
     if (err != ESP_OK || !playground_id_valid(app->id) ||
         app->name[0] == '\0' ||
-        !playground_relative_path_valid(app->entry) ||
-        (app->runtime == SOLAR_OS_PLAYGROUND_RUNTIME_PYTHON &&
-         (strlen(app->entry) < 3U ||
-          strcmp(app->entry + strlen(app->entry) - 3U, ".py") != 0)) ||
-        (app->runtime == SOLAR_OS_PLAYGROUND_RUNTIME_LUA &&
-         (strlen(app->entry) < 4U ||
-          strcmp(app->entry + strlen(app->entry) - 4U, ".lua") != 0)) ||
+        !playground_entry_valid(app->runtime, app->entry) ||
         !playground_category_exists(catalog, app->category) ||
         !playground_relative_path_valid(app->archive) ||
         !solar_os_crypto_sha256_hex_is_valid(app->sha256) ||
@@ -657,14 +714,8 @@ static esp_err_t playground_parse_app(
     }
 
     app->compatible = true;
-    if (!playground_runtime_available(app->runtime)) {
-        app->compatible = false;
-        snprintf(app->incompatibility,
-                 sizeof(app->incompatibility),
-                 "%s unavailable",
-                 solar_os_playground_runtime_name(app->runtime));
-    } else if (!playground_version_at_least(SOLAR_OS_VERSION,
-                                            app->min_solaros)) {
+    if (!playground_version_at_least(SOLAR_OS_VERSION,
+                                     app->min_solaros)) {
         app->compatible = false;
         snprintf(app->incompatibility,
                  sizeof(app->incompatibility),
@@ -726,7 +777,7 @@ static esp_err_t playground_parse_catalog(const char *body,
     const solar_os_json_value_t *apps =
         err == ESP_OK ? solar_os_json_object_get(root, "apps") : NULL;
     if (err != ESP_OK || strcmp(schema, PLAYGROUND_SCHEMA) != 0 ||
-        schema_version != PLAYGROUND_SCHEMA_VERSION ||
+        (schema_version < 1U || schema_version > PLAYGROUND_SCHEMA_VERSION) ||
         !solar_os_json_is_array(categories) ||
         !solar_os_json_is_array(apps)) {
         solar_os_json_free(document);
@@ -755,6 +806,10 @@ static esp_err_t playground_parse_catalog(const char *body,
     for (size_t i = 0U; i < catalog->app_count && err == ESP_OK; i++) {
         err = playground_parse_app(
             solar_os_json_array_get(apps, i), catalog, &catalog->apps[i]);
+        if (err == ESP_OK && schema_version < 3U &&
+            catalog->apps[i].runtime == SOLAR_OS_PLAYGROUND_RUNTIME_C) {
+            err = ESP_ERR_INVALID_RESPONSE;
+        }
         for (size_t previous = 0U; previous < i && err == ESP_OK; previous++) {
             if (strcmp(catalog->apps[previous].id,
                        catalog->apps[i].id) == 0) {
@@ -1243,20 +1298,13 @@ static esp_err_t playground_read_installed_app(
         (void)solar_os_json_get_path_string(
             json, "version", app->version, sizeof(app->version));
     }
-    const size_t entry_len = strlen(app->entry);
     if (err == ESP_OK &&
         (strcmp(app->id, expected_id) != 0 ||
          app->runtime != expected_runtime ||
          strcmp(runtime_name,
                 solar_os_playground_runtime_name(expected_runtime)) != 0 ||
          !playground_id_valid(app->id) ||
-         !playground_relative_path_valid(app->entry) ||
-         (app->runtime == SOLAR_OS_PLAYGROUND_RUNTIME_PYTHON &&
-          (entry_len < 3U ||
-           strcmp(app->entry + entry_len - 3U, ".py") != 0)) ||
-         (app->runtime == SOLAR_OS_PLAYGROUND_RUNTIME_LUA &&
-          (entry_len < 4U ||
-           strcmp(app->entry + entry_len - 4U, ".lua") != 0)))) {
+         !playground_entry_valid(app->runtime, app->entry))) {
         err = ESP_ERR_INVALID_RESPONSE;
     }
     char entry_path[SOLAR_OS_STORAGE_PATH_MAX];
@@ -1297,8 +1345,8 @@ bool solar_os_playground_find_installed_app(
                 mount.type != wanted) {
                 continue;
             }
-            for (int runtime_value = SOLAR_OS_PLAYGROUND_RUNTIME_PYTHON;
-                 runtime_value <= SOLAR_OS_PLAYGROUND_RUNTIME_LUA;
+            for (unsigned runtime_value = SOLAR_OS_PLAYGROUND_RUNTIME_PYTHON;
+                 runtime_value <= SOLAR_OS_PLAYGROUND_RUNTIME_C;
                  runtime_value++) {
                 const solar_os_playground_runtime_t runtime =
                     (solar_os_playground_runtime_t)runtime_value;
@@ -1346,8 +1394,8 @@ static void playground_collect_aliases_from_mount(
     if (mount == NULL || aliases == NULL || count == NULL) {
         return;
     }
-    for (int runtime_value = SOLAR_OS_PLAYGROUND_RUNTIME_PYTHON;
-         runtime_value <= SOLAR_OS_PLAYGROUND_RUNTIME_LUA;
+    for (unsigned runtime_value = SOLAR_OS_PLAYGROUND_RUNTIME_PYTHON;
+         runtime_value <= SOLAR_OS_PLAYGROUND_RUNTIME_C;
          runtime_value++) {
         const solar_os_playground_runtime_t runtime =
             (solar_os_playground_runtime_t)runtime_value;
@@ -1747,14 +1795,11 @@ bool solar_os_playground_catalog_available(void)
 esp_err_t solar_os_playground_delete(void)
 {
     (void)solar_os_playground_init();
+    if (!playground_begin_transaction()) return ESP_ERR_INVALID_STATE;
 
     solar_os_playground_target_t storage =
         SOLAR_OS_PLAYGROUND_TARGET_FLASH;
     portENTER_CRITICAL(&playground_lock);
-    if (playground_refresh_active) {
-        portEXIT_CRITICAL(&playground_lock);
-        return ESP_ERR_INVALID_STATE;
-    }
     storage = playground_storage;
     playground_catalog_ready = false;
     playground_source_generation++;
@@ -1764,6 +1809,7 @@ esp_err_t solar_os_playground_delete(void)
     esp_err_t err =
         playground_mount_for_target(storage, mount, sizeof(mount));
     if (err != ESP_OK) {
+        playground_end_transaction();
         return err;
     }
     char root[SOLAR_OS_STORAGE_PATH_MAX];
@@ -1781,6 +1827,7 @@ esp_err_t solar_os_playground_delete(void)
     if (err == ESP_OK && legacy_err == ESP_OK) {
         (void)playground_sync_aliases();
     }
+    playground_end_transaction();
     return err != ESP_OK ? err : legacy_err;
 }
 
@@ -1791,12 +1838,8 @@ esp_err_t solar_os_playground_reload(void)
         SOLAR_OS_PLAYGROUND_TARGET_FLASH;
     uint32_t source_generation = 0U;
     (void)solar_os_playground_init();
+    if (!playground_begin_transaction()) return ESP_ERR_INVALID_STATE;
     portENTER_CRITICAL(&playground_lock);
-    if (playground_refresh_active) {
-        portEXIT_CRITICAL(&playground_lock);
-        return ESP_ERR_INVALID_STATE;
-    }
-    playground_refresh_active = true;
     source_generation = playground_source_generation;
     strlcpy(source, playground_source, sizeof(source));
     storage = playground_storage;
@@ -1844,9 +1887,7 @@ esp_err_t solar_os_playground_reload(void)
     }
     solar_os_memory_free(body);
     solar_os_memory_free(stored_source);
-    portENTER_CRITICAL(&playground_lock);
-    playground_refresh_active = false;
-    portEXIT_CRITICAL(&playground_lock);
+    playground_end_transaction();
     return err;
 }
 
@@ -1876,25 +1917,19 @@ esp_err_t solar_os_playground_refresh(
     char source[SOLAR_OS_PLAYGROUND_SOURCE_URL_MAX];
     solar_os_playground_target_t storage =
         SOLAR_OS_PLAYGROUND_TARGET_FLASH;
-    uint32_t source_generation = 0U;
     (void)solar_os_playground_init();
+    if (!playground_begin_transaction()) return ESP_ERR_INVALID_STATE;
     portENTER_CRITICAL(&playground_lock);
-    if (playground_refresh_active) {
-        portEXIT_CRITICAL(&playground_lock);
-        return ESP_ERR_INVALID_STATE;
-    }
-    playground_refresh_active = true;
-    source_generation = playground_source_generation;
+    const uint32_t source_generation = playground_source_generation;
+    const uint32_t cancel_generation = playground_cancel_generation;
     strlcpy(source, playground_source, sizeof(source));
     storage = playground_storage;
     portEXIT_CRITICAL(&playground_lock);
 
     char catalog_url[SOLAR_OS_PLAYGROUND_SOURCE_URL_MAX];
     bool uses_github_api = false;
-    esp_err_t err = playground_catalog_fetch_url(source,
-                                                 catalog_url,
-                                                 sizeof(catalog_url),
-                                                 &uses_github_api);
+    // Keep the configured source identity so existing cache and settings still match.
+    const bool community_source = strcmp(source, SOLAR_OS_PLAYGROUND_DEFAULT_SOURCE) == 0;
     const solar_os_http_header_t github_headers[] = {
         {
             .name = "Accept",
@@ -1907,7 +1942,17 @@ esp_err_t solar_os_playground_refresh(
     };
     char *body = NULL;
     size_t body_len = 0U;
-    if (err == ESP_OK) {
+    esp_err_t err;
+    const char *community_urls[] = {PLAYGROUND_C_SOURCE, PLAYGROUND_LIVESCRIPT_SOURCE, source};
+    for (unsigned attempt = 0U; attempt < (community_source ? 3U : 1U); attempt++) {
+        const char *fetch_source = community_source ? community_urls[attempt] : source;
+        err = playground_catalog_fetch_url(fetch_source,
+                                          catalog_url,
+                                          sizeof(catalog_url),
+                                          &uses_github_api);
+        if (err != ESP_OK) {
+            break;
+        }
         err = playground_download(
             catalog_url,
             PLAYGROUND_CATALOG_MAX,
@@ -1920,6 +1965,10 @@ esp_err_t solar_os_playground_refresh(
             progress_user,
             &body,
             &body_len);
+        if (err != ESP_ERR_NOT_FOUND ||
+            playground_operation_cancelled(cancel, cancel_generation)) {
+            break;
+        }
     }
     playground_catalog_t *parsed = NULL;
     if (err == ESP_OK) {
@@ -1931,9 +1980,20 @@ esp_err_t solar_os_playground_refresh(
         memset(parsed, 0, sizeof(*parsed));
     }
     if (err == ESP_OK) {
+        const solar_os_playground_progress_t progress = {
+            .stage = SOLAR_OS_PLAYGROUND_PROGRESS_VERIFY,
+        };
+        playground_report(progress_fn, progress_user, &progress);
         err = playground_parse_catalog(body, body_len, parsed);
     }
+    if (err == ESP_OK && playground_operation_cancelled(cancel, cancel_generation)) {
+        err = ESP_ERR_TIMEOUT;
+    }
     if (err == ESP_OK) {
+        const solar_os_playground_progress_t progress = {
+            .stage = SOLAR_OS_PLAYGROUND_PROGRESS_INSTALL,
+        };
+        playground_report(progress_fn, progress_user, &progress);
         err = playground_save_catalog(source, body, body_len, storage);
     }
     if (err == ESP_OK) {
@@ -1953,9 +2013,7 @@ esp_err_t solar_os_playground_refresh(
         playground_report(progress_fn, progress_user, &progress);
     }
     solar_os_memory_free(body);
-    portENTER_CRITICAL(&playground_lock);
-    playground_refresh_active = false;
-    portEXIT_CRITICAL(&playground_lock);
+    playground_end_transaction();
     return err;
 }
 
@@ -1994,8 +2052,8 @@ size_t solar_os_playground_app_count(void)
     return count;
 }
 
-bool solar_os_playground_get_app(size_t index,
-                                 solar_os_playground_app_info_t *app)
+bool solar_os_playground_get_app_metadata(size_t index,
+                                         solar_os_playground_app_info_t *app)
 {
     if (app == NULL) {
         return false;
@@ -2008,6 +2066,16 @@ bool solar_os_playground_get_app(size_t index,
     }
     portEXIT_CRITICAL(&playground_lock);
     return found;
+}
+
+bool solar_os_playground_get_app(size_t index,
+                                 solar_os_playground_app_info_t *app)
+{
+    if (!solar_os_playground_get_app_metadata(index, app)) {
+        return false;
+    }
+    playground_check_runtime(app);
+    return true;
 }
 
 bool solar_os_playground_get_installed_app_id(size_t index,
@@ -2066,6 +2134,9 @@ bool solar_os_playground_find_app(const char *id,
         }
     }
     portEXIT_CRITICAL(&playground_lock);
+    if (found && app != NULL) {
+        playground_check_runtime(app);
+    }
     return found;
 }
 
@@ -2106,16 +2177,77 @@ esp_err_t solar_os_playground_entry_path(
 typedef struct {
     solar_os_playground_progress_fn callback;
     void *user;
+    volatile bool *cancel;
     uint32_t cancel_generation;
 } playground_package_progress_t;
 
 static bool playground_package_cancelled(void *user)
 {
     const playground_package_progress_t *state = user;
-    portENTER_CRITICAL(&playground_lock);
-    const bool cancelled = state->cancel_generation != playground_cancel_generation;
-    portEXIT_CRITICAL(&playground_lock);
-    return cancelled;
+    return playground_operation_cancelled(state->cancel, state->cancel_generation);
+}
+
+static esp_err_t playground_remove_previous_runtimes(
+    const solar_os_playground_app_info_t *app,
+    solar_os_playground_progress_fn progress_fn,
+    void *progress_user)
+{
+    const solar_os_playground_progress_t progress = {
+        .stage = SOLAR_OS_PLAYGROUND_PROGRESS_UNINSTALL,
+    };
+    const size_t mount_count = solar_os_storage_mount_count();
+    for (size_t i = 0U; i < mount_count; i++) {
+        solar_os_storage_mount_info_t mount;
+        if (!solar_os_storage_get_mount(i, &mount) ||
+            (mount.type != SOLAR_OS_STORAGE_MOUNT_SD &&
+             mount.type != SOLAR_OS_STORAGE_MOUNT_FLASH)) {
+            continue;
+        }
+        for (unsigned kind = SOLAR_OS_PLAYGROUND_RUNTIME_PYTHON;
+             kind <= SOLAR_OS_PLAYGROUND_RUNTIME_C; kind++) {
+            const solar_os_playground_runtime_t runtime = (solar_os_playground_runtime_t)kind;
+            if (runtime == app->runtime) {
+                continue;
+            }
+            char root[SOLAR_OS_STORAGE_PATH_MAX];
+            char retired[SOLAR_OS_STORAGE_PATH_MAX];
+            esp_err_t err = playground_app_root_fields(
+                mount.mount_point, runtime, app->id, root, sizeof(root), false);
+            if (err == ESP_OK) {
+                err = solar_os_storage_sibling_path(root, ".retired", retired, sizeof(retired));
+            }
+            if (err != ESP_OK) {
+                playground_report(progress_fn, progress_user, &progress);
+                return err;
+            }
+            solar_os_playground_app_info_t previous;
+            err = playground_read_installed_app(root, app->id, runtime, &previous);
+            if (err == ESP_ERR_NO_MEM || err == ESP_FAIL) {
+                playground_report(progress_fn, progress_user, &progress);
+                return err;
+            }
+            const bool replace = err == ESP_OK &&
+                playground_version_at_least(app->version, previous.version);
+            struct stat st;
+            if (!replace && stat(retired, &st) != 0 && errno == ENOENT) {
+                continue;
+            }
+            playground_report(progress_fn, progress_user, &progress);
+            err = playground_remove_tree(retired);
+            if (err == ESP_OK && replace) {
+                /* Hide the old entry in one step. A retry can finish an interrupted removal. */
+                if (rename(root, retired) == 0) {
+                    err = playground_remove_tree(retired);
+                } else if (errno != ENOENT) {
+                    err = ESP_FAIL;
+                }
+            }
+            if (err != ESP_OK) {
+                return err;
+            }
+        }
+    }
+    return ESP_OK;
 }
 
 static void playground_package_progress(size_t received, size_t total, void *user)
@@ -2130,27 +2262,34 @@ static void playground_package_progress(size_t received, size_t total, void *use
     playground_report(state->callback, state->user, &progress);
 }
 
-esp_err_t solar_os_playground_install(
+static esp_err_t playground_install_package(
     const solar_os_playground_app_info_t *app,
     solar_os_playground_target_t target,
     volatile bool *cancel,
     solar_os_playground_progress_fn progress_fn,
-    void *progress_user)
+    void *progress_user,
+    solar_os_playground_build_progress_fn build_progress_fn,
+    char *detail,
+    size_t detail_len)
 {
-    if (app == NULL || !app->compatible) {
+#if !SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+    (void)build_progress_fn;
+    (void)detail;
+    (void)detail_len;
+#endif
+    if (app == NULL || !app->compatible ||
+        !solar_os_playground_runtime_available(app->runtime)) {
         return ESP_ERR_NOT_SUPPORTED;
     }
-    playground_package_progress_t state = {.callback = progress_fn, .user = progress_user};
+    playground_package_progress_t state = {.callback = progress_fn, .user = progress_user, .cancel = cancel};
     portENTER_CRITICAL(&playground_lock);
     state.cancel_generation = playground_cancel_generation;
     portEXIT_CRITICAL(&playground_lock);
     char source[SOLAR_OS_PLAYGROUND_SOURCE_URL_MAX];
     char package_url[SOLAR_OS_PLAYGROUND_SOURCE_URL_MAX];
     solar_os_playground_get_source(source, sizeof(source));
-    esp_err_t err = playground_join_url(source,
-                                        app->archive,
-                                        package_url,
-                                        sizeof(package_url));
+    esp_err_t err = playground_package_cancelled(&state) ? ESP_ERR_TIMEOUT :
+        playground_join_url(source, app->archive, package_url, sizeof(package_url));
     solar_os_playground_progress_t progress = {
         .stage = SOLAR_OS_PLAYGROUND_PROGRESS_VERIFY,
         .bytes_read = app->size,
@@ -2162,6 +2301,7 @@ esp_err_t solar_os_playground_install(
     char final_path[SOLAR_OS_STORAGE_PATH_MAX];
     char runtime_path[SOLAR_OS_STORAGE_PATH_MAX];
     char stage_path[SOLAR_OS_STORAGE_PATH_MAX];
+    bool stage_owned = false;
     char backup_path[SOLAR_OS_STORAGE_PATH_MAX];
     char archive_path[SOLAR_OS_STORAGE_PATH_MAX];
     if (err == ESP_OK) {
@@ -2216,7 +2356,8 @@ esp_err_t solar_os_playground_install(
         err = playground_remove_tree(backup_path);
     }
     if (err == ESP_OK) {
-        err = playground_mkdir_one(stage_path);
+        stage_owned = mkdir(stage_path, 0775) == 0;
+        if (!stage_owned) err = ESP_FAIL;
     }
     if (err == ESP_OK) {
         err = solar_os_storage_join_path(stage_path,
@@ -2233,7 +2374,6 @@ esp_err_t solar_os_playground_install(
             .timeout_ms = PLAYGROUND_HTTP_TIMEOUT_MS,
             .deadline_ms = PLAYGROUND_HTTP_DEADLINE_MS,
             .read_poll_ms = 250U,
-            .cancel_flag = cancel,
             .should_cancel = playground_package_cancelled,
             .cancel_user_data = &state,
             .receive_buffer_size = 2048U,
@@ -2245,6 +2385,9 @@ esp_err_t solar_os_playground_install(
                                      app->size, app->sha256,
                                      playground_package_progress, &state, &result);
     }
+    if (err == ESP_OK && playground_package_cancelled(&state)) {
+        err = ESP_ERR_TIMEOUT;
+    }
     if (err == ESP_OK) playground_report(progress_fn, progress_user, &progress);
 
     progress.stage = SOLAR_OS_PLAYGROUND_PROGRESS_INSTALL;
@@ -2252,9 +2395,9 @@ esp_err_t solar_os_playground_install(
         playground_report(progress_fn, progress_user, &progress);
         err = playground_validate_package_manifest(archive_path, app);
     }
-    playground_zip_summary_t zip_summary = {
-        .entry = app->entry,
-    };
+    const char *input = app->runtime == SOLAR_OS_PLAYGROUND_RUNTIME_C ?
+        SOLAR_OS_PLAYGROUND_C_PROJECT : app->entry;
+    playground_zip_summary_t zip_summary = {.entry = input};
     if (err == ESP_OK) {
         err = solar_os_zip_list(
             archive_path, playground_zip_summarize, &zip_summary);
@@ -2268,8 +2411,12 @@ esp_err_t solar_os_playground_install(
          zip_summary.entry_count != 1U)) {
         err = ESP_ERR_INVALID_RESPONSE;
     }
+    if (err == ESP_OK && playground_package_cancelled(&state)) {
+        err = ESP_ERR_TIMEOUT;
+    }
     if (err == ESP_OK) {
-        err = solar_os_zip_extract(archive_path, stage_path, NULL);
+        const solar_os_unzip_options_t options = {.cancel_flag = cancel};
+        err = solar_os_zip_extract(archive_path, stage_path, &options);
     }
     if (err == ESP_OK) {
         (void)remove(archive_path);
@@ -2277,7 +2424,7 @@ esp_err_t solar_os_playground_install(
         char manifest_path[SOLAR_OS_STORAGE_PATH_MAX];
         struct stat st;
         err = solar_os_storage_join_path(stage_path,
-                                         app->entry,
+                                         input,
                                          entry_path,
                                          sizeof(entry_path));
         if (err == ESP_OK &&
@@ -2295,6 +2442,24 @@ esp_err_t solar_os_playground_install(
             err = ESP_ERR_INVALID_RESPONSE;
         }
     }
+    if (err == ESP_OK && playground_package_cancelled(&state)) {
+        err = ESP_ERR_TIMEOUT;
+    }
+#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+    if (err == ESP_OK) {
+        const solar_os_playground_build_options_t build = {
+            .cancel = playground_package_cancelled, .cancel_user = &state,
+            .progress = progress_fn, .progress_user = progress_user,
+            .build_progress = build_progress_fn,
+            .detail = detail, .detail_len = detail_len,
+        };
+        err = solar_os_playground_build_package(app, stage_path, &build);
+        if (err == ESP_OK && detail && detail_len) detail[0] = '\0';
+    }
+#endif
+    if (err == ESP_OK && playground_package_cancelled(&state)) {
+        err = ESP_ERR_TIMEOUT;
+    }
     struct stat final_stat;
     if (err == ESP_OK && stat(final_path, &final_stat) == 0) {
         if (rename(final_path, backup_path) != 0) {
@@ -2309,16 +2474,19 @@ esp_err_t solar_os_playground_install(
     }
     if (err == ESP_OK) {
         (void)playground_remove_tree(backup_path);
-        progress.stage = SOLAR_OS_PLAYGROUND_PROGRESS_DONE;
-        playground_report(progress_fn, progress_user, &progress);
+        err = playground_remove_previous_runtimes(app, progress_fn, progress_user);
         (void)playground_sync_aliases();
-    } else {
+        if (err == ESP_OK) {
+            progress.stage = SOLAR_OS_PLAYGROUND_PROGRESS_DONE;
+            playground_report(progress_fn, progress_user, &progress);
+        }
+    } else if (stage_owned) {
         (void)playground_remove_tree(stage_path);
     }
     return err;
 }
 
-esp_err_t solar_os_playground_uninstall(
+static esp_err_t playground_uninstall_package(
     const solar_os_playground_app_info_t *app,
     solar_os_playground_progress_fn progress_fn,
     void *progress_user)
@@ -2343,9 +2511,56 @@ esp_err_t solar_os_playground_uninstall(
     return err;
 }
 
+esp_err_t solar_os_playground_install(const solar_os_playground_app_info_t *app,
+    solar_os_playground_target_t target, volatile bool *cancel,
+    solar_os_playground_progress_fn progress_fn, void *progress_user)
+{
+    return solar_os_playground_install_with_detail(app, target, cancel, progress_fn,
+                                                    progress_user, NULL, NULL, 0U);
+}
+
+esp_err_t solar_os_playground_install_with_detail(const solar_os_playground_app_info_t *app,
+    solar_os_playground_target_t target, volatile bool *cancel,
+    solar_os_playground_progress_fn progress_fn, void *progress_user,
+    solar_os_playground_build_progress_fn build_progress_fn, char *detail, size_t detail_len)
+{
+    if (detail && detail_len) detail[0] = '\0';
+    if (!playground_begin_transaction()) return ESP_ERR_INVALID_STATE;
+    const esp_err_t result = playground_install_package(app, target, cancel, progress_fn,
+                                                        progress_user, build_progress_fn, detail, detail_len);
+    playground_end_transaction();
+    return result;
+}
+
+#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+esp_err_t solar_os_playground_prepare_livescript(const char *source, char *binary,
+    size_t binary_len, const solar_os_playground_build_options_t *options)
+{
+    if (!playground_begin_transaction()) return ESP_ERR_INVALID_STATE;
+    const esp_err_t result = solar_os_playground_livescript_binary(source, binary, binary_len, options);
+    playground_end_transaction();
+    return result;
+}
+#endif
+
+esp_err_t solar_os_playground_uninstall(const solar_os_playground_app_info_t *app,
+    solar_os_playground_progress_fn progress_fn, void *progress_user)
+{
+    if (!playground_begin_transaction()) return ESP_ERR_INVALID_STATE;
+    const esp_err_t result = playground_uninstall_package(app, progress_fn, progress_user);
+    playground_end_transaction();
+    return result;
+}
+
 const char *solar_os_playground_runtime_name(
     solar_os_playground_runtime_t runtime)
 {
+    if (runtime == SOLAR_OS_PLAYGROUND_RUNTIME_LIVESCRIPT) {
+        return "livescript";
+    }
+    if (runtime == SOLAR_OS_PLAYGROUND_RUNTIME_C) {
+        return "c";
+    }
     switch (runtime) {
     case SOLAR_OS_PLAYGROUND_RUNTIME_PYTHON:
         return "python";

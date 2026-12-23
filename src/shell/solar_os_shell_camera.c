@@ -1,3 +1,7 @@
+#include "solar_os_config.h"
+
+#if SOLAR_OS_PACKAGE_SERVICE_CAMERA
+
 #include "solar_os_shell_commands.h"
 
 #include <errno.h>
@@ -10,33 +14,26 @@
 #include "solar_os_shell_io.h"
 #include "solar_os_storage.h"
 
-static const char * const camera_subcommands[] = {"status", "capture", "orientation", "off"};
+static const char * const camera_subcommands[] = {"status", "resolutions", "capture", "orientation", "off"};
 static const char * const orientation_values[] = {"normal", "mirror", "flip", "180"};
 #define CAMERA_SHELL_OWNER "shell:camera"
+#define CAMERA_CAPTURE_USAGE "camera capture <path> [<width>x<height>|qvga|vga] [--format jpeg|rgb565]"
 
 static solar_os_shell_io_t *terminal(solar_os_context_t *ctx)
 {
     return solar_os_shell_command_io(ctx);
 }
 
-static bool parse_frame_size(const char *text,
-                             solar_os_camera_frame_size_t *frame_size)
+static const char *format_name(solar_os_camera_format_t format)
 {
-    if (strcmp(text, "qvga") == 0) {
-        *frame_size = SOLAR_OS_CAMERA_FRAME_SIZE_QVGA;
-        return true;
-    }
-    if (strcmp(text, "vga") == 0) {
-        *frame_size = SOLAR_OS_CAMERA_FRAME_SIZE_VGA;
-        return true;
-    }
-    return false;
+    return format == SOLAR_OS_CAMERA_FORMAT_RGB565 ? "rgb565" : "jpeg";
 }
 
 static void print_status(solar_os_shell_io_t *io)
 {
     solar_os_camera_status_t status;
-    esp_err_t error = solar_os_camera_get_status(&status);
+    solar_os_camera_format_t format;
+    esp_err_t error = solar_os_camera_get_status_with_format(&status, &format);
     if (error == ESP_OK && !status.initialized && !status.owner_leased) {
         solar_os_camera_owner_t owner = {0};
         const solar_os_camera_config_t config = solar_os_camera_default_config();
@@ -51,7 +48,7 @@ static void print_status(solar_os_shell_io_t *io)
             }
         }
         if (error == ESP_OK) {
-            error = solar_os_camera_get_status(&status);
+            error = solar_os_camera_get_status_with_format(&status, &format);
         }
     }
     if (error != ESP_OK) {
@@ -59,16 +56,21 @@ static void print_status(solar_os_shell_io_t *io)
                                  esp_err_to_name(error), (unsigned)error);
         return;
     }
+    char quality[12];
+    if (format == SOLAR_OS_CAMERA_FORMAT_RGB565) strcpy(quality, "-");
+    else if (status.sensor.jpeg_quality_fixed) strcpy(quality, "firmware");
+    else snprintf(quality, sizeof(quality), "%u", (unsigned)status.config.jpeg_quality);
     solar_os_shell_io_printf(
         io,
-        "driver=%s sensor=%s pid=0x%04x format=jpeg size=%s "
-        "quality=%u orientation=%s buffers=%u storage=psram owner=%s frame=%s captures=%lu "
+        "driver=%s sensor=%s pid=0x%04x format=%s size=%ux%u "
+        "quality=%s orientation=%s buffers=%u storage=psram owner=%s frame=%s captures=%lu "
         "timeout=%ums last=%s\r\n",
         status.driver,
         status.sensor.name,
         (unsigned)status.sensor.product_id,
-        solar_os_camera_frame_size_name(status.config.frame_size),
-        (unsigned)status.config.jpeg_quality,
+        format_name(format),
+        (unsigned)status.config.width, (unsigned)status.config.height,
+        quality,
         solar_os_camera_orientation_name(status.orientation),
         (unsigned)status.sensor.frame_buffer_count,
         status.owner_leased ? status.owner : "-",
@@ -81,7 +83,8 @@ static void print_status(solar_os_shell_io_t *io)
 static void capture(solar_os_context_t *ctx,
                     solar_os_shell_io_t *io,
                     const char *path_argument,
-                    solar_os_camera_frame_size_t frame_size)
+                    const solar_os_camera_config_t *config,
+                    solar_os_camera_format_t format)
 {
     char path[SOLAR_OS_STORAGE_PATH_MAX];
     if (!solar_os_shell_resolve_path_for_command(
@@ -89,8 +92,6 @@ static void capture(solar_os_context_t *ctx,
         return;
     }
 
-    solar_os_camera_config_t config = solar_os_camera_default_config();
-    config.frame_size = frame_size;
     solar_os_camera_owner_t owner = {0};
     esp_err_t error = solar_os_camera_acquire(CAMERA_SHELL_OWNER, &owner);
     if (error != ESP_OK) {
@@ -106,16 +107,17 @@ static void capture(solar_os_context_t *ctx,
         }
         return;
     }
-    error = solar_os_camera_start(&owner, &config);
+    error = solar_os_camera_start_format(&owner, config, format);
     if (error != ESP_OK) {
-        solar_os_shell_io_printf(io, "camera: start failed: %s (0x%x)\r\n",
-                                 esp_err_to_name(error), (unsigned)error);
+        solar_os_shell_io_printf(io, "camera: cannot start %ux%u %s: %s (0x%x)\r\n",
+                                 (unsigned)config->width, (unsigned)config->height,
+                                 format_name(format), esp_err_to_name(error), (unsigned)error);
         (void)solar_os_camera_release_owner(&owner);
         return;
     }
 
     const solar_os_camera_frame_t *frame = NULL;
-    error = solar_os_camera_capture(&owner, &frame);
+    error = solar_os_camera_capture_format(&owner, format, &frame);
     if (error != ESP_OK) {
         solar_os_shell_io_printf(io, "camera: capture failed: %s (0x%x)\r\n",
                                  esp_err_to_name(error), (unsigned)error);
@@ -144,18 +146,97 @@ static void capture(solar_os_context_t *ctx,
     }
 
     solar_os_shell_io_printf(io,
-                             "captured %ux%u JPEG, %zu bytes -> %s\r\n",
+                             "captured %ux%u %s, %zu bytes -> %s\r\n",
                              (unsigned)frame->width,
                              (unsigned)frame->height,
+                             format == SOLAR_OS_CAMERA_FORMAT_RGB565 ? "RGB565" : "JPEG",
                              frame->length,
                              path_argument);
     (void)solar_os_camera_release_frame(&owner, frame);
     (void)solar_os_camera_release_owner(&owner);
 }
 
+static void print_resolutions(solar_os_shell_io_t *io)
+{
+    /* Probe in the same way as status before asking the backend for modes. */
+    print_status(io);
+    const solar_os_camera_format_t formats[] = {
+        SOLAR_OS_CAMERA_FORMAT_JPEG, SOLAR_OS_CAMERA_FORMAT_RGB565,
+    };
+    for (size_t format = 0; format < sizeof(formats) / sizeof(formats[0]); format++) {
+        solar_os_camera_resolution_t modes[32];
+        const size_t capacity = sizeof(modes) / sizeof(modes[0]);
+        size_t count = 0;
+        const esp_err_t error = solar_os_camera_get_format_resolutions(
+            formats[format], modes, capacity, &count);
+        if (error == ESP_ERR_NOT_SUPPORTED && formats[format] == SOLAR_OS_CAMERA_FORMAT_RGB565) {
+            continue;
+        }
+        if (error != ESP_OK) {
+            solar_os_shell_io_printf(io, "camera: %s resolutions failed: %s\r\n",
+                                     format_name(formats[format]), esp_err_to_name(error));
+            return;
+        }
+        for (size_t i = 0; i < count && i < capacity; i++) {
+            solar_os_shell_io_printf(io, "%ux%u %s\r\n", (unsigned)modes[i].width,
+                                     (unsigned)modes[i].height, format_name(formats[format]));
+        }
+    }
+}
+
+static void parse_capture(solar_os_context_t *ctx, solar_os_shell_io_t *io, int argc, char **argv)
+{
+    if (argc < 3) {
+        solar_os_shell_diag_missing(io, "camera capture", "path", CAMERA_CAPTURE_USAGE);
+        return;
+    }
+    solar_os_camera_config_t config = solar_os_camera_default_config();
+    solar_os_camera_format_t format = SOLAR_OS_CAMERA_FORMAT_JPEG;
+    bool have_size = false;
+    bool have_format = false;
+    for (int i = 3; i < argc; i++) {
+        const char *arg = argv[i];
+        const char *value = NULL;
+        if (strcmp(arg, "--format") == 0) {
+            if (++i == argc) {
+                solar_os_shell_diag_missing(io, "camera capture", "format", CAMERA_CAPTURE_USAGE);
+                return;
+            }
+            value = argv[i];
+        } else if (strncmp(arg, "--format=", 9) == 0) {
+            value = arg + 9;
+        }
+        if (value != NULL && !have_format) {
+            have_format = true;
+            if (strcmp(value, "rgb565") == 0) {
+                format = SOLAR_OS_CAMERA_FORMAT_RGB565;
+            } else if (strcmp(value, "jpeg") != 0) {
+                solar_os_shell_diag_invalid(io, "camera capture", "format", value,
+                                           "jpeg or rgb565", CAMERA_CAPTURE_USAGE, false);
+                return;
+            }
+        } else if (value == NULL && !have_size) {
+            have_size = true;
+            if (!solar_os_camera_parse_resolution(arg, &config.width, &config.height)) {
+                solar_os_shell_diag_invalid(io, "camera capture", "size", arg,
+                    "WIDTHxHEIGHT, qvga, or vga", CAMERA_CAPTURE_USAGE, false);
+                return;
+            }
+        } else {
+            solar_os_shell_diag_unexpected(io, "camera capture", arg, CAMERA_CAPTURE_USAGE);
+            return;
+        }
+    }
+    capture(ctx, io, argv[2], &config, format);
+}
+
 void solar_os_shell_cmd_camera(solar_os_context_t *ctx, int argc, char **argv)
 {
     solar_os_shell_io_t *io = terminal(ctx);
+    if (argc == 2 && strcmp(argv[1], "resolutions") == 0) {
+        print_resolutions(io);
+        return;
+    }
     if (argc == 1 || (argc == 2 && strcmp(argv[1], "status") == 0)) {
         print_status(io);
         return;
@@ -221,33 +302,15 @@ void solar_os_shell_cmd_camera(solar_os_context_t *ctx, int argc, char **argv)
         return;
     }
     if (argc >= 2 && strcmp(argv[1], "capture") == 0) {
-        if (argc < 3) {
-            solar_os_shell_diag_missing(
-                io, "camera capture", "path",
-                "camera capture <path> [qvga|vga]");
-            return;
-        }
-        if (argc > 4) {
-            solar_os_shell_diag_unexpected(
-                io, "camera capture", argv[4],
-                "camera capture <path> [qvga|vga]");
-            return;
-        }
-        solar_os_camera_frame_size_t frame_size =
-            SOLAR_OS_CAMERA_FRAME_SIZE_QVGA;
-        if (argc == 4 && !parse_frame_size(argv[3], &frame_size)) {
-            solar_os_shell_diag_invalid(
-                io, "camera capture", "size", argv[3], "qvga or vga",
-                "camera capture <path> [qvga|vga]", false);
-            return;
-        }
-        capture(ctx, io, argv[2], frame_size);
+        parse_capture(ctx, io, argc, argv);
         return;
     }
     solar_os_shell_diag_subcommand(
         io, "camera", argc, argv,
-        "camera [status] | camera capture <path> [qvga|vga] | "
+        "camera [status] | camera resolutions | " CAMERA_CAPTURE_USAGE " | "
         "camera orientation [normal|mirror|flip|180] | camera off",
         camera_subcommands,
         sizeof(camera_subcommands) / sizeof(camera_subcommands[0]));
 }
+
+#endif /* SOLAR_OS_PACKAGE_SERVICE_CAMERA */

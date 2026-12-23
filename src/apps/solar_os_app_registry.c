@@ -11,7 +11,7 @@
 #include "solar_os_task.h"
 #include "solar_os_app_file_types.h"
 #include "solar_os_storage.h"
-#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+#if SOLAR_OS_NATIVE_FOREGROUND_ENABLED
 #include "solar_os_native_foreground.h"
 #include "solar_os_module_packages.h"
 #include "solar_os_memory.h"
@@ -19,6 +19,9 @@
 #endif
 #if SOLAR_OS_PACKAGE_SERVICE_PLAYGROUND
 #include "solar_os_playground.h"
+#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+#include "solar_os_shell_commands.h"
+#endif
 #endif
 #if SOLAR_OS_PACKAGE_APP_APLAY || SOLAR_OS_PACKAGE_APP_ARECORD
 #include "solar_os_audio_apps.h"
@@ -156,6 +159,9 @@
 #if SOLAR_OS_PACKAGE_APP_VIEW
 #include "solar_os_view.h"
 #endif
+#if SOLAR_OS_PACKAGE_APP_PHOTO
+#include "solar_os_photo.h"
+#endif
 #if SOLAR_OS_PACKAGE_APP_VPLAY
 #include "solar_os_vplay.h"
 #endif
@@ -192,7 +198,7 @@ static const solar_os_app_registry_entry_t registered_apps[] = {
     APP_ENTRY("contacts", "provider-neutral address book", &solar_os_contacts_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "contacts", 1, 1),
 #endif
 #if SOLAR_OS_PACKAGE_APP_AGENT
-    APP_ENTRY("agent", "native LLM agent", &solar_os_agent_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "agent [--tts] [new|resume <id>|ask <prompt...>] | agent script <file> [args...]", 1, 0),
+    APP_ENTRY("agent", "native LLM agent", &solar_os_agent_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "agent [--tts] [new|resume <id>|ask [--image SOURCE] <prompt...>] | agent script <file> [args...]", 1, 0),
 #endif
 #if SOLAR_OS_PACKAGE_APP_CURL
     APP_ENTRY("curl", "HTTP client", &solar_os_curl_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "curl [-L] [-o file] <URL>", 2, 0),
@@ -213,7 +219,7 @@ static const solar_os_app_registry_entry_t registered_apps[] = {
     APP_ENTRY("ssh", "SSH client", &solar_os_ssh_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "ssh [user@]host [port]", 2, 3),
 #endif
 #if SOLAR_OS_PACKAGE_APP_WEB
-    APP_ENTRY("web", "simple web browser", &solar_os_web_app, SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY, "web <URL>", 2, 2),
+    APP_ENTRY("web", "simple web browser", &solar_os_web_app, SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY, "web [URL]", 1, 2),
 #endif
 #if SOLAR_OS_PACKAGE_APP_WEBRADIO
     APP_ENTRY("webradio", "streaming internet radio", &solar_os_webradio_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "webradio [--tui] [URL|playlist.m3u] | webradio [--tui] <list | add NAME URL | remove NAME | reset>", 1, 5),
@@ -228,7 +234,7 @@ static const solar_os_app_registry_entry_t registered_apps[] = {
     APP_ENTRY("clock", "clock, countdown alarm, stopwatch", &solar_os_clock_app, SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY, "clock [-s | -a MM:SS]", 1, 3),
 #endif
 #if SOLAR_OS_PACKAGE_APP_SYNTH
-    APP_ENTRY("synth", "polyphonic synthesizer and sound designer", &solar_os_synth_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "synth [--headless]", 1, 2),
+    APP_ENTRY("synth", "polyphonic synthesizer and sound designer", &solar_os_synth_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "synth [--headless|--tabs]", 1, 2),
 #endif
 #if SOLAR_OS_PACKAGE_APP_FUNCGEN
     APP_ENTRY("funcgen", "audio function generator", &solar_os_funcgen_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "funcgen [--tui]", 1, 2),
@@ -247,7 +253,7 @@ static const solar_os_app_registry_entry_t registered_apps[] = {
     APP_ENTRY("help", "browse the SolarOS manual", &solar_os_docs_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "help [TOPIC|status|update|reset]", 1, 2),
 #endif
 #if SOLAR_OS_PACKAGE_APP_EMAIL
-    APP_ENTRY("email", "IMAP email client", &solar_os_email_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "email", 1, 1),
+    APP_ENTRY("email", "IMAP and SMTP email client", &solar_os_email_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "email", 1, 1),
 #endif
 #if SOLAR_OS_PACKAGE_APP_FILES
     APP_ENTRY("files", "two-pane file manager and launcher", &solar_os_files_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "files [--launcher] [path]", 1, 3),
@@ -304,13 +310,16 @@ static const solar_os_app_registry_entry_t registered_apps[] = {
     APP_ENTRY("invaders", "arcade shooter", &solar_os_invaders_app, SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY, "invaders", 1, 1),
 #endif
 #if SOLAR_OS_PACKAGE_APP_PYTHON
-    APP_FILE_ENTRY("python", "MicroPython runtime", &solar_os_python_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "python [script.py [args...]]", 1, 0, ".py .pyw .mpy"),
+    APP_FILE_ENTRY("python", "MicroPython runtime", &solar_os_python_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "python [[--headless] file [args...]]", 1, 0, ".py .pyw .mpy"),
 #endif
 #if SOLAR_OS_PACKAGE_APP_LUA
     APP_FILE_ENTRY("lua", "Lua runtime", &solar_os_lua_app, SOLAR_OS_APP_CAP_TEXT | SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY | SOLAR_OS_APP_CAP_PORT, "lua [script.lua [args...]]", 1, 0, ".lua"),
 #endif
 #if SOLAR_OS_PACKAGE_APP_VIEW
     APP_FILE_ENTRY("view", "image viewer", &solar_os_view_app, SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY, "view [-fit|-actual] <image>", 2, 3, ".png .jpg .jpeg .gif .webp .bmp .pnm .pbm .pgm .ppm"),
+#endif
+#if SOLAR_OS_PACKAGE_APP_PHOTO
+    APP_ENTRY("photo", "live viewfinder and JPEG capture", &solar_os_photo_app, SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY, "photo [stream|rtsp://URL] [--dir DIR] [--key KEY] [--size WIDTHxHEIGHT] [--fullscreen]", 1, 8),
 #endif
 #if SOLAR_OS_PACKAGE_APP_VPLAY
     APP_FILE_ENTRY("vplay", "MPEG-1 media player", &solar_os_vplay_app, SOLAR_OS_APP_CAP_GRAPHICS | SOLAR_OS_APP_CAP_DISPLAY, "vplay [-fit|-actual] [file.mpg|playlist.m3u]", 1, 3, ".mpg .mpeg"),
@@ -345,7 +354,19 @@ static int app_registry_index_by_app(const solar_os_app_t *app)
     return -1;
 }
 
-#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+bool solar_os_app_registry_prefers_builtin(const char *name)
+{
+#if SOLAR_OS_PACKAGE_APP_LUA
+    /* The catalog version supplies the Playground bindings. Firmware Lua
+     * provides the full set of SolarOS bindings. */
+    return name != NULL && strcmp(name, "lua") == 0;
+#else
+    (void)name;
+    return false;
+#endif
+}
+
+#if SOLAR_OS_NATIVE_FOREGROUND_ENABLED
 typedef struct {
     char id[SOLAR_OS_MODULE_PACKAGE_ID_MAX];
     const solar_os_app_registry_entry_t *entry;
@@ -379,6 +400,8 @@ static bool app_registry_builtin_name(const char *name)
 static bool app_registry_external_visit(const char *id, void *user)
 {
     app_registry_cache_t *cache = user;
+    for (size_t i = 0; i < cache->count; ++i)
+        if (!strcmp(cache->modules[i].id, id)) return true;
     if (cache->count == SOLAR_OS_MODULE_PACKAGE_COUNT_MAX) return false;
     app_registry_module_t *module = &cache->modules[cache->count++];
     strlcpy(module->id, id, sizeof(module->id));
@@ -415,10 +438,22 @@ static void app_registry_cache_ensure(void)
         next->revision = revision;
         next->mounted = mounted;
         strlcpy(next->root, root, sizeof(next->root));
-        const esp_err_t err = mounted && root[0] ?
-            solar_os_module_package_foreach_installed(SOLAR_OS_MODULE_TYPE_APP,
-                app_registry_external_visit, next) : ESP_OK;
-        if (err != ESP_OK) next->count = next->external_count = 0U;
+        /* Compiled entries do not depend on a mounted storage volume. */
+        for (size_t i = 0; i < solar_os_component_count(); ++i) {
+            const solar_os_component_t *component = solar_os_component_get(i);
+            if (component->type == SOLAR_OS_MODULE_TYPE_APP)
+                (void)app_registry_external_visit(component->id, next);
+        }
+        const size_t compiled_count = next->count, compiled_foreground = next->external_count;
+        esp_err_t err = ESP_OK;
+#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+        if (mounted && root[0]) err = solar_os_module_package_foreach_installed(
+            SOLAR_OS_MODULE_TYPE_APP, app_registry_external_visit, next);
+#endif
+        if (err != ESP_OK) {
+            next->count = compiled_count;
+            next->external_count = compiled_foreground;
+        }
         /* VFS users can bypass storage notifications. Periodically discover
          * their changes; ordinary completion does no filesystem I/O. */
         next->expires_us = esp_timer_get_time() +
@@ -444,6 +479,7 @@ static void app_registry_cache_ensure(void)
 
 static const solar_os_app_registry_entry_t *app_registry_cached_find(const char *name)
 {
+    if (solar_os_app_registry_prefers_builtin(name)) return NULL;
     const solar_os_app_registry_entry_t *entry = NULL;
     app_registry_cache_ensure();
     portENTER_CRITICAL(&app_registry_cache_lock);
@@ -459,30 +495,40 @@ static const solar_os_app_registry_entry_t *app_registry_cached_find(const char 
 
 #endif
 
-void solar_os_app_registry_foreach_module(bool (*visit)(const char *id, void *user),
+esp_err_t solar_os_app_registry_foreach_module(bool (*visit)(const char *id, void *user),
                                           void *user)
 {
-#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
-    if (!visit) return;
+    if (!visit) return ESP_ERR_INVALID_ARG;
+#if SOLAR_OS_NATIVE_FOREGROUND_ENABLED
     app_registry_cache_ensure();
-    char ids[SOLAR_OS_MODULE_PACKAGE_COUNT_MAX][SOLAR_OS_MODULE_PACKAGE_ID_MAX];
+    /* Visitors may reenter discovery. Keep a coherent cold snapshot and call
+     * them outside the publication lock without a catalog-sized stack array. */
+    portENTER_CRITICAL(&app_registry_cache_lock);
+    const bool empty = app_registry_cache.count == 0;
+    portEXIT_CRITICAL(&app_registry_cache_lock);
+    if (empty) return ESP_OK;
+    char (*ids)[SOLAR_OS_MODULE_PACKAGE_ID_MAX] = solar_os_memory_alloc(
+        SOLAR_OS_MODULE_PACKAGE_COUNT_MAX * sizeof(*ids),
+        SOLAR_OS_MEMORY_EXTERNAL_REQUIRED, "apps.module.names");
+    if (!ids) return ESP_ERR_NO_MEM;
     portENTER_CRITICAL(&app_registry_cache_lock);
     const size_t count = app_registry_cache.count;
     for (size_t i = 0U; i < count; ++i)
         memcpy(ids[i], app_registry_cache.modules[i].id, sizeof(ids[i]));
     portEXIT_CRITICAL(&app_registry_cache_lock);
-    /* Call visitors outside the lock, with one coherent set of names. */
     for (size_t i = 0U; i < count; ++i)
         if (!visit(ids[i], user)) break;
+    solar_os_memory_free(ids);
+    return ESP_OK;
 #else
-    (void)visit;
     (void)user;
+    return ESP_ERR_NOT_SUPPORTED;
 #endif
 }
 
 size_t solar_os_app_registry_count(void)
 {
-#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+#if SOLAR_OS_NATIVE_FOREGROUND_ENABLED
     app_registry_cache_ensure();
     portENTER_CRITICAL(&app_registry_cache_lock);
     const size_t count = registered_app_count + app_registry_cache.external_count;
@@ -495,7 +541,7 @@ size_t solar_os_app_registry_count(void)
 
 const solar_os_app_registry_entry_t *solar_os_app_registry_get(size_t index)
 {
-#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+#if SOLAR_OS_NATIVE_FOREGROUND_ENABLED
     if (index >= registered_app_count) {
         app_registry_cache_ensure();
         const solar_os_app_registry_entry_t *entry = NULL;
@@ -523,7 +569,7 @@ const solar_os_app_registry_entry_t *solar_os_app_registry_find(const char *name
     if (name == NULL) {
         return NULL;
     }
-#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+#if SOLAR_OS_NATIVE_FOREGROUND_ENABLED
     const solar_os_app_registry_entry_t *external = app_registry_cached_find(name);
     if (external != NULL) return external;
 #endif
@@ -539,7 +585,7 @@ const solar_os_app_registry_entry_t *solar_os_app_registry_find(const char *name
 
 const solar_os_app_registry_entry_t *solar_os_app_registry_find_by_app(const solar_os_app_t *app)
 {
-#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+#if SOLAR_OS_NATIVE_FOREGROUND_ENABLED
     const solar_os_app_registry_entry_t *external = solar_os_native_foreground_entry(app);
     if (external) return external;
 #endif
@@ -701,6 +747,39 @@ static esp_err_t app_registry_request_native_launch(
                                               SOLAR_OS_LAUNCH_CHILD_RETURN);
 }
 
+#if SOLAR_OS_PACKAGE_SERVICE_PLAYGROUND && SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+static esp_err_t app_registry_start_livescript(solar_os_context_t *ctx)
+{
+    const esp_err_t err = solar_os_shell_run_livescript(ctx, ctx->argv[1]);
+    solar_os_context_finish(ctx, err == ESP_OK ? 0 : 1,
+                            err == ESP_OK ? NULL : "LiveScript could not run the script");
+    return ESP_OK;
+}
+
+static const solar_os_app_t playground_livescript_app = {
+    .name = "livescript",
+    .app_class = SOLAR_OS_APP_CLASS_COMMAND,
+    .start = app_registry_start_livescript,
+};
+
+static esp_err_t app_registry_start_playground_command(solar_os_context_t *ctx)
+{
+    char *argv[SOLAR_OS_APP_ARG_MAX] = {0};
+    for (int i = 1; i < ctx->argc; ++i) argv[i - 1] = ctx->argv[i];
+    const esp_err_t err = solar_os_shell_run_playground_elf(ctx, ctx->argv[1],
+        ctx->argc - 1, argv);
+    solar_os_context_finish(ctx, err == ESP_OK ? 0 : 1,
+                            err == ESP_OK ? NULL : "Playground could not run the application");
+    return ESP_OK;
+}
+
+static const solar_os_app_t playground_c_app = {
+    .name = "playground-c",
+    .app_class = SOLAR_OS_APP_CLASS_COMMAND,
+    .start = app_registry_start_playground_command,
+};
+#endif
+
 esp_err_t solar_os_app_registry_request_launch(solar_os_context_t *ctx,
                                                const char *name,
                                                size_t arg_count,
@@ -729,17 +808,53 @@ esp_err_t solar_os_app_registry_request_launch(solar_os_context_t *ctx,
         return ESP_ERR_INVALID_ARG;
     }
 
+    char path[SOLAR_OS_APP_ARG_LEN];
+    esp_err_t err = solar_os_playground_entry_path(&app, path, sizeof(path));
+    if (err != ESP_OK) {
+        return err;
+    }
+
+#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+    if (app.runtime == SOLAR_OS_PLAYGROUND_RUNTIME_LIVESCRIPT) {
+        if (arg_count != 0U) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (!solar_os_playground_runtime_available(app.runtime)) {
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+        if (ctx->gfx) {
+            err = solar_os_shell_run_livescript(ctx, path);
+            if (err == ESP_OK) ctx->launch_policy = SOLAR_OS_LAUNCH_CHILD_RETURN;
+            return err;
+        }
+        char *argv[] = {"livescript", path};
+        return solar_os_context_request_launch_ex(ctx, &playground_livescript_app, 2,
+                                                  argv, SOLAR_OS_LAUNCH_CHILD_RETURN);
+    }
+    if (app.runtime == SOLAR_OS_PLAYGROUND_RUNTIME_C) {
+        const solar_os_app_t *foreground = NULL;
+        err = solar_os_native_foreground_resolve(path, &foreground, NULL, 0U);
+        if (err != ESP_OK) return err;
+        char *argv[SOLAR_OS_APP_ARG_MAX] = {app.id, path};
+        for (size_t i = 0; i < arg_count; ++i) {
+            if (!args || !args[i]) return ESP_ERR_INVALID_ARG;
+            argv[i + 2U] = (char *)args[i];
+        }
+        if (!foreground) {
+            return solar_os_context_request_launch_ex(ctx, &playground_c_app,
+                (int)arg_count + 2, argv, SOLAR_OS_LAUNCH_CHILD_RETURN);
+        }
+        err = solar_os_native_foreground_launch(ctx, foreground, (int)arg_count + 1, argv + 1);
+        if (err == ESP_OK) ctx->launch_policy = SOLAR_OS_LAUNCH_CHILD_RETURN;
+        return err;
+    }
+#endif
+
     const char *runtime_name = solar_os_playground_runtime_name(app.runtime);
     const solar_os_app_registry_entry_t *runtime =
         solar_os_app_registry_find(runtime_name);
     if (runtime == NULL || runtime->app == NULL) {
         return ESP_ERR_NOT_SUPPORTED;
-    }
-
-    char path[SOLAR_OS_APP_ARG_LEN];
-    esp_err_t err = solar_os_playground_entry_path(&app, path, sizeof(path));
-    if (err != ESP_OK) {
-        return err;
     }
 
     const char *runtime_args[SOLAR_OS_APP_ARG_MAX - 1U] = {path};
@@ -793,6 +908,17 @@ bool solar_os_app_registry_can_open(const char *path_or_url)
     return entry != NULL && entry->app != NULL;
 }
 
+bool solar_os_app_registry_opener_info(const char *path_or_url, solar_os_app_discovery_info_t *info)
+{
+    if (!info) return false;
+    char resolved[SOLAR_OS_APP_ARG_LEN];
+    const solar_os_app_registry_entry_t *entry =
+        app_registry_find_target_opener(path_or_url, resolved, sizeof(resolved));
+    if (!entry || !entry->app) return false;
+    app_discovery_native_info(entry, info);
+    return true;
+}
+
 esp_err_t solar_os_app_registry_request_open(solar_os_context_t *ctx,
                                              const char *path_or_url)
 {
@@ -818,7 +944,7 @@ bool solar_os_app_registry_owner(const solar_os_app_t *app, char *owner, size_t 
         owner[0] = '\0';
     }
     if (index < 0) {
-#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+#if SOLAR_OS_NATIVE_FOREGROUND_ENABLED
         return solar_os_native_foreground_owner(app, owner, owner_len);
 #else
         return false;
@@ -850,7 +976,7 @@ esp_err_t solar_os_app_registry_claim(const solar_os_app_t *app,
         current_owner[0] = '\0';
     }
     if (index < 0) {
-#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+#if SOLAR_OS_NATIVE_FOREGROUND_ENABLED
         if (solar_os_native_foreground_entry(app))
             return solar_os_native_foreground_claim(app, owner, current_owner, current_owner_len);
 #endif
@@ -887,7 +1013,7 @@ void solar_os_app_registry_release(const solar_os_app_t *app, const char *owner)
     const int index = app_registry_index_by_app(app);
 
     if (index < 0 || owner == NULL || owner[0] == '\0') {
-#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+#if SOLAR_OS_NATIVE_FOREGROUND_ENABLED
         if (index < 0) solar_os_native_foreground_release(app, owner);
 #endif
         return;

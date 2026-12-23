@@ -22,7 +22,7 @@
 #include "solar_os_storage.h"
 #include "solar_os_task.h"
 #include "solar_os_terminal.h"
-#include "solar_os_wifi.h"
+#include "solar_os_network.h"
 
 #define CURL_TASK_STACK 12288
 #define CURL_TASK_PRIORITY (tskIDLE_PRIORITY + 2)
@@ -100,13 +100,7 @@ static void *curl_app_state;
 
 static solar_os_shell_io_t *curl_io(solar_os_context_t *ctx)
 {
-    solar_os_shell_io_t *io = solar_os_context_shell_io(ctx);
-    if (io == NULL || solar_os_shell_io_kind(io) == SOLAR_OS_SHELL_IO_KIND_NONE) {
-        solar_os_shell_io_init_terminal(&curl_fallback_io, solar_os_context_terminal(ctx));
-        solar_os_context_set_shell_io(ctx, &curl_fallback_io);
-        io = &curl_fallback_io;
-    }
-    return io;
+    return solar_os_shell_io_with_fallback(ctx, &curl_fallback_io, true);
 }
 
 static solar_os_terminal_t *curl_terminal(solar_os_context_t *ctx)
@@ -320,25 +314,17 @@ static bool curl_parse_args(solar_os_context_t *ctx)
     return curl_app.options.url[0] != '\0' && curl_url_supported(curl_app.options.url);
 }
 
-static esp_err_t curl_check_ready(solar_os_context_t *ctx)
+static const char *curl_readiness_error(void)
 {
-    solar_os_shell_io_t *io = curl_io(ctx);
-
-    solar_os_wifi_status_t wifi;
-    solar_os_wifi_get_status(&wifi);
-    if (!wifi.started || !wifi.connected || !wifi.has_ip) {
-        solar_os_shell_io_writeln(io, "curl: wifi not connected");
-        solar_os_shell_io_flush(io);
-        return ESP_ERR_INVALID_STATE;
+    if (!solar_os_network_path_get_preferred(NULL)) {
+        return "curl: network not connected";
     }
 
     if (curl_app.options.output_to_file && !solar_os_storage_is_mounted()) {
-        solar_os_shell_io_writeln(io, "curl: storage required for -o");
-        solar_os_shell_io_flush(io);
-        return ESP_ERR_INVALID_STATE;
+        return "curl: storage required for -o";
     }
 
-    return ESP_OK;
+    return NULL;
 }
 
 static void curl_send_done(bool success)
@@ -548,13 +534,11 @@ static esp_err_t curl_start(solar_os_context_t *ctx)
     }
     solar_os_shell_io_flush(io);
 
-    const esp_err_t ready_err = curl_check_ready(ctx);
-    if (ready_err != ESP_OK) {
-        solar_os_context_finish(
-            ctx,
-            1,
-            curl_app.options.output_to_file && !solar_os_storage_is_mounted() ?
-                "curl: storage required for -o" : "curl: wifi not connected");
+    const char *ready_error = curl_readiness_error();
+    if (ready_error != NULL) {
+        solar_os_shell_io_writeln(io, ready_error);
+        solar_os_shell_io_flush(io);
+        solar_os_context_finish(ctx, 1, ready_error);
         return ESP_OK;
     }
 

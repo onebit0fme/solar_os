@@ -5,7 +5,7 @@ section = "network"
 summary = "Version small projects locally and synchronize Git repositories over SSH or anonymous HTTPS"
 aliases = ["version-control"]
 keywords = "git clone branch diff commit pull push fetch github bitbucket ssh https"
-packages_any = ["service_git"]
+packages_any = ["app_git"]
 +++
 # Git version control
 
@@ -16,7 +16,7 @@ Wi-Fi and PSRAM. Local commands work offline, and repositories use the standard
 
 ## Clone a public project
 
-Connect Wi-Fi and set the clock, then clone over HTTPS without signing in:
+Connect to a network and set the clock, then clone over HTTPS without signing in:
 
 ```text
 git clone https://github.com/OWNER/PROJECT.git

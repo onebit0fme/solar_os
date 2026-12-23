@@ -1,5 +1,5 @@
 #include "solar_os_ble_hid.h"
-#include "solar_os_ble_hid_report_map.h"
+#include "solar_os_hid_report_descriptor.h"
 #include "solar_os_ble_nimble.h"
 #include "solar_os_task.h"
 
@@ -237,7 +237,7 @@ static void subscribe(uint8_t id)
     r->map = hid.map_index;
     r->battery = ble_uuid_u16(&hid_data.services[hid.service_index].uuid.u) == 0x180f;
     if (!r->battery) {
-        (void)solar_os_ble_hid_report_layout(hid_data.map, hid.map_len, id, &r->layout);
+        (void)solar_os_hid_report_descriptor_keyboard_layout(hid_data.map, hid.map_len, id, &r->layout);
     }
     uint8_t value[2] = {(chr->properties & BLE_GATT_CHR_PROP_NOTIFY) ? 1 : 2, 0};
     hid.phase = WRITE_CCC;
@@ -321,7 +321,7 @@ static void next_characteristic(void)
 static void map_complete(void)
 {
     memset(hid_data.keyboard_ids, 0, sizeof(hid_data.keyboard_ids));
-    if (!solar_os_ble_hid_report_map(hid_data.map, hid.map_len, hid_data.keyboard_ids)) {
+    if (!solar_os_hid_report_descriptor_keyboard_map(hid_data.map, hid.map_len, hid_data.keyboard_ids)) {
         fail(BLE_HS_EINVAL);
         return;
     }
@@ -504,6 +504,7 @@ static int gap_callback(struct ble_gap_event *event, void *arg)
             break;
         }
         if (!arm(60000)) break; /* Allow the user to type the pairing passkey. */
+        (void)solar_os_ble_nimble_keyboard_security(event);
         {
             int rc = ble_gap_security_initiate(device.conn_id);
             if (rc && rc != BLE_HS_EALREADY) fail(rc);
@@ -522,6 +523,7 @@ static int gap_callback(struct ble_gap_event *event, void *arg)
             device.addr_type = desc.peer_id_addr.type & 1;
         }
         hid.discovery_started = true;
+        (void)solar_os_ble_nimble_keyboard_security(event);
         if (!arm(HID_SETUP_TIMEOUT_MS)) break;
         {
             int rc = ble_gattc_exchange_mtu(device.conn_id, mtu_callback, token());
@@ -565,7 +567,7 @@ static int gap_callback(struct ble_gap_event *event, void *arg)
             break;
         }
         break;
-    default: return solar_os_ble_nimble_security(event);
+    default: return solar_os_ble_nimble_keyboard_security(event);
     }
     return 0;
 }

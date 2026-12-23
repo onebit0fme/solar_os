@@ -25,18 +25,20 @@ agent_reference_sections = true
 - `list()` discovers resident handles; `find(path)` locates a loaded model or bundle.
 - `load_bundle` and `run_bundle` provide native manifest validation and built-in adapters.
 
+The shell's `model list` shows ESP-DL residents and, when the attached camera
+advertises a processor provider, a separate accelerator slot overview. This does
+not change the inference API's `list()` result: it contains ESP-DL handles only.
+
 ## Availability and ownership
 
-`solaros.inference` requires `service.inference`, provided by the `inference`
-group. Standard flavors enable this group on ESP32-S3 boards with PSRAM.
-Camera, display, and image services are optional. No models are built into the
-firmware; put compatible `.espdl` files on a mounted SolarOS storage volume.
+The `full` flavor includes the `inference` group on ESP32-S3 boards with PSRAM.
+Custom flavors can select this group too. Camera and display hardware are
+optional. Put compatible `.espdl` model files on a mounted SolarOS storage volume.
 
-The `inference_backend` group (`backend.inference-espdl`) includes the engine
-in firmware. Custom flavors can enable it; the standard `full` and compact
-`writerdeck` profiles use the downloadable `espdl` library.
-Other custom flavors can select either configuration. The shell, Python, Lua,
-native clients, and bundle adapters use the same APIs in both configurations.
+The `full` flavor uses the downloadable `espdl` library. Custom flavors can
+select the `inference_backend` group (`backend.inference-espdl`) to include the
+engine in firmware. The shell, Python, Lua, native clients, and bundle adapters
+use the same APIs in both configurations.
 
 On firmware using the library, mount storage and install it from a signed
 catalog available for your firmware version:

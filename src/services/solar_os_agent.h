@@ -6,17 +6,15 @@
 
 #include "esp_err.h"
 #include "solar_os_script_runner.h"
+#include "solar_os_media_sample.h"
+#include "solar_os_native_agent_conversation_abi.h"
+#include "solar_os_native_agent_run_abi.h"
 
 #define SOLAR_OS_AGENT_ENDPOINT_MAX 256
 #define SOLAR_OS_AGENT_MODEL_MAX 96
 #define SOLAR_OS_AGENT_API_KEY_MAX 192
 #define SOLAR_OS_AGENT_REASONING_EFFORT_MAX 12
-#define SOLAR_OS_AGENT_PROMPT_MAX 1024
-#define SOLAR_OS_AGENT_CONVERSATION_ID_MAX 24
-#define SOLAR_OS_AGENT_CONVERSATION_TITLE_MAX 64
 #define SOLAR_OS_AGENT_CONVERSATION_LIST_MAX 8
-#define SOLAR_OS_AGENT_EVENT_TEXT_MAX 192
-#define SOLAR_OS_AGENT_TOOL_NAME_MAX 48
 #define SOLAR_OS_AGENT_DEFAULT_MAX_TOOLS 16U
 #define SOLAR_OS_AGENT_MAX_TOOLS_MIN 1U
 #define SOLAR_OS_AGENT_MAX_TOOLS_MAX 32U
@@ -34,28 +32,21 @@ typedef enum {
 } solar_os_agent_script_language_t;
 
 typedef enum {
-    SOLAR_OS_AGENT_EVENT_STATUS = 0,
-    SOLAR_OS_AGENT_EVENT_TEXT_DELTA,
-    SOLAR_OS_AGENT_EVENT_TOOL_CALL,
-    SOLAR_OS_AGENT_EVENT_TOOL_RESULT,
-    SOLAR_OS_AGENT_EVENT_TOOL_CONFIRMATION,
-    SOLAR_OS_AGENT_EVENT_USAGE,
-    SOLAR_OS_AGENT_EVENT_ERROR,
-    SOLAR_OS_AGENT_EVENT_DONE,
+    SOLAR_OS_AGENT_EVENT_STATUS = SOLAR_OS_NATIVE_AGENT_EVENT_STATUS,
+    SOLAR_OS_AGENT_EVENT_TEXT_DELTA = SOLAR_OS_NATIVE_AGENT_EVENT_TEXT_DELTA,
+    SOLAR_OS_AGENT_EVENT_TOOL_CALL = SOLAR_OS_NATIVE_AGENT_EVENT_TOOL_CALL,
+    SOLAR_OS_AGENT_EVENT_TOOL_RESULT = SOLAR_OS_NATIVE_AGENT_EVENT_TOOL_RESULT,
+    SOLAR_OS_AGENT_EVENT_TOOL_CONFIRMATION = SOLAR_OS_NATIVE_AGENT_EVENT_TOOL_CONFIRMATION,
+    SOLAR_OS_AGENT_EVENT_USAGE = SOLAR_OS_NATIVE_AGENT_EVENT_USAGE,
+    SOLAR_OS_AGENT_EVENT_ERROR = SOLAR_OS_NATIVE_AGENT_EVENT_ERROR,
+    SOLAR_OS_AGENT_EVENT_DONE = SOLAR_OS_NATIVE_AGENT_EVENT_DONE,
 } solar_os_agent_event_type_t;
 
-typedef struct {
-    solar_os_agent_event_type_t type;
-    char text[SOLAR_OS_AGENT_EVENT_TEXT_MAX];
-    char tool_name[SOLAR_OS_AGENT_TOOL_NAME_MAX];
-    uint32_t prompt_tokens;
-    uint32_t completion_tokens;
-    uint32_t total_tokens;
-    bool success;
-} solar_os_agent_event_t;
+typedef solar_os_native_agent_event_v1_t solar_os_agent_event_t;
 
 typedef esp_err_t (*solar_os_agent_event_fn)(const solar_os_agent_event_t *event,
                                              void *user_data);
+typedef bool (*solar_os_agent_cancel_fn)(void *user_data);
 
 typedef esp_err_t (*solar_os_agent_tool_confirmation_fn)(
     const char *tool_name,
@@ -77,6 +68,12 @@ typedef esp_err_t (*solar_os_agent_script_run_fn)(
 
 typedef struct {
     const char *prompt;
+    /* Borrowed immutable encoded samples, valid until run returns. Total image
+     * bytes are bounded independently of text. No decoding or transcoding. */
+    solar_os_media_sample_t *const *images;
+    size_t image_count;
+    /* Optional borrowed encoded WAV/MP3 sample; held until run returns. */
+    solar_os_media_sample_t *audio;
     /* SolarOS-local durable conversation ID, not a provider response ID. */
     const char *conversation_id;
     /* Shell directory used to resolve relative storage-tool paths. */
@@ -84,6 +81,8 @@ typedef struct {
     char *next_conversation_id;
     size_t next_conversation_id_len;
     solar_os_agent_event_fn event_handler;
+    /* Polled synchronously during provider I/O; must not call an interpreter. */
+    solar_os_agent_cancel_fn should_cancel;
     solar_os_agent_tool_confirmation_fn confirm_tool;
     solar_os_agent_script_run_fn run_script;
     uint32_t script_languages;
@@ -96,16 +95,7 @@ typedef enum {
     SOLAR_OS_AGENT_MESSAGE_TOOL,
 } solar_os_agent_message_role_t;
 
-typedef struct {
-    char id[SOLAR_OS_AGENT_CONVERSATION_ID_MAX];
-    char title[SOLAR_OS_AGENT_CONVERSATION_TITLE_MAX];
-    char provider[24];
-    char model[SOLAR_OS_AGENT_MODEL_MAX];
-    uint64_t created_at;
-    uint64_t updated_at;
-    uint16_t turn_count;
-    uint32_t stored_bytes;
-} solar_os_agent_conversation_info_t;
+typedef solar_os_native_agent_conversation_info_v1_t solar_os_agent_conversation_info_t;
 
 typedef esp_err_t (*solar_os_agent_message_visit_fn)(
     solar_os_agent_message_role_t role,

@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "solar_os_bluetooth_input_types_v1.h"
 #include "solar_os_ble.h"
 #include "solar_os_input.h"
 #include "solar_os_keys.h"
@@ -16,32 +17,11 @@
 #define SOLAR_OS_BLE_KEYBOARD_REPEAT_RATE_MAX SOLAR_OS_INPUT_REPEAT_RATE_MAX
 #define SOLAR_OS_BLE_KEYBOARD_REPEAT_DELAY_MIN_MS SOLAR_OS_INPUT_REPEAT_DELAY_MIN_MS
 #define SOLAR_OS_BLE_KEYBOARD_REPEAT_DELAY_MAX_MS SOLAR_OS_INPUT_REPEAT_DELAY_MAX_MS
-#define SOLAR_OS_BLE_KEYBOARD_MAX_PRESSED_KEYS 6U
 #define SOLAR_OS_BLE_KEYBOARD_KEEPALIVE_INTERVAL_MS 30000U
 
-typedef enum {
-    SOLAR_OS_BLE_KEYBOARD_LAYOUT_US,
-    SOLAR_OS_BLE_KEYBOARD_LAYOUT_DE,
-} solar_os_ble_keyboard_layout_t;
 
-typedef enum {
-    SOLAR_OS_BLE_KEYBOARD_BOOT_DEFAULT,
-    SOLAR_OS_BLE_KEYBOARD_BOOT_ENABLED,
-    SOLAR_OS_BLE_KEYBOARD_BOOT_DISABLED,
-} solar_os_ble_keyboard_boot_setting_t;
 
-typedef struct {
-    bool connected;
-    uint8_t modifiers;
-    uint8_t keycodes[SOLAR_OS_BLE_KEYBOARD_MAX_PRESSED_KEYS];
-    uint8_t chars[SOLAR_OS_BLE_KEYBOARD_MAX_PRESSED_KEYS];
-} solar_os_ble_keyboard_key_state_t;
 
-typedef enum {
-    SOLAR_OS_BLE_KEYBOARD_KEEPALIVE_UNAVAILABLE,
-    SOLAR_OS_BLE_KEYBOARD_KEEPALIVE_EXIT_SUSPEND,
-    SOLAR_OS_BLE_KEYBOARD_KEEPALIVE_INFORMATION_READ,
-} solar_os_ble_keyboard_keepalive_method_t;
 
 typedef struct {
     solar_os_ble_keyboard_keepalive_method_t method;
@@ -53,6 +33,34 @@ typedef struct {
 
 /* Compatibility alias; generic scanning and GATT live in solar_os_ble.h. */
 typedef solar_os_ble_scan_result_t solar_os_ble_keyboard_scan_result_t;
+
+typedef enum {
+    SOLAR_OS_BLE_PAIR_PREPARING,
+    SOLAR_OS_BLE_PAIR_SCANNING,
+    SOLAR_OS_BLE_PAIR_CONNECTING,
+    SOLAR_OS_BLE_PAIR_SECURING,
+    SOLAR_OS_BLE_PAIR_PASSKEY,
+    SOLAR_OS_BLE_PAIR_SETUP,
+    SOLAR_OS_BLE_PAIR_READY,
+    SOLAR_OS_BLE_PAIR_NOT_FOUND,
+    SOLAR_OS_BLE_PAIR_FAILED,
+    SOLAR_OS_BLE_PAIR_STOPPED,
+} solar_os_ble_pairing_stage_t;
+
+typedef struct {
+    solar_os_ble_pairing_stage_t stage;
+    char keyboard[SOLAR_OS_BLE_KEYBOARD_NAME_MAX];
+    uint32_t passkey;
+    esp_err_t error;
+} solar_os_ble_pairing_progress_t;
+
+bool solar_os_ble_pairing_stage_active(solar_os_ble_pairing_stage_t stage);
+const char *solar_os_ble_pairing_stage_text(solar_os_ble_pairing_stage_t stage);
+/* With a cursor, read the next retained event and advance it. NULL reads
+ * the latest event. A successful start supplies the cursor for that attempt. */
+bool solar_os_ble_keyboard_pairing_progress(uint32_t *cursor,
+                                           solar_os_ble_pairing_progress_t *progress);
+esp_err_t solar_os_ble_keyboard_start_pairing_report(uint32_t *cursor);
 
 esp_err_t solar_os_ble_keyboard_init(void);
 esp_err_t solar_os_ble_keyboard_apply_boot_policy(void);

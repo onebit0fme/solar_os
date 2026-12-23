@@ -1,4 +1,4 @@
-#include "solar_os_messaging.h"
+#include "solar_os_messaging_lifecycle.h"
 
 #include <errno.h>
 #include <dirent.h>
@@ -102,6 +102,7 @@ typedef struct messaging_provider_node {
 typedef struct messaging_class_node {
     struct messaging_class_node *next;
     const solar_os_messaging_provider_class_t *type;
+    size_t calls;
 } messaging_class_node_t;
 
 typedef struct {
@@ -132,6 +133,7 @@ typedef struct {
     size_t event_head;
     size_t event_count;
     messaging_provider_node_t *providers;
+    messaging_provider_node_t *provisioning;
     messaging_class_node_t *classes;
     messaging_store_record_t *record_scratch;
     messaging_history_copy_t *history_scratch;
@@ -149,12 +151,11 @@ typedef struct {
     uint32_t dropped_events;
     bool persistent;
     bool storage_maintenance;
-    bool sd_promotion_checked;
     size_t disk_head;
     size_t disk_count;
     esp_err_t storage_error;
     char store_path[SOLAR_OS_STORAGE_PATH_MAX];
-    char location_path[SOLAR_OS_STORAGE_PATH_MAX];
+    char storage_root[SOLAR_OS_STORAGE_PATH_MAX];
     char profile_directory[SOLAR_OS_STORAGE_PATH_MAX];
     SemaphoreHandle_t lock;
     SemaphoreHandle_t io_lock;
@@ -251,6 +252,13 @@ static uint64_t messaging_hash_string(uint64_t hash, const char *text)
 {
     const char *value = text != NULL ? text : "";
     return messaging_hash_update(hash, value, strlen(value));
+}
+
+static esp_err_t messaging_storage_path(const char *relative, char *path, size_t size)
+{
+    if (!messaging.storage_root[0] || !solar_os_storage_is_mounted())
+        return ESP_ERR_INVALID_STATE;
+    return solar_os_storage_join_path(messaging.storage_root, relative, path, size);
 }
 
 static bool messaging_text_valid(const char *text,
@@ -759,9 +767,10 @@ esp_err_t solar_os_messaging_init(void)
     messaging.next_message_key = 1U;
     memset(messaging.history_buckets, 0xff, MESSAGING_HISTORY_BUCKETS * sizeof(*messaging.history_buckets));
     messaging.generation = 1U;
+    (void)solar_os_storage_default_path("", messaging.storage_root, sizeof(messaging.storage_root));
     messaging.initialized = true;
-    messaging_rooms_load();
     messaging_profiles_restore();
+    messaging_rooms_load();
     messaging_history_lock();
     (void)messaging_store_load();
     messaging_history_unlock();
@@ -794,7 +803,6 @@ esp_err_t solar_os_messaging_get_status(solar_os_messaging_status_t *status)
         if (!messaging.storage_maintenance) {
             messaging.storage_maintenance = true;
             if (!messaging.persistent) (void)messaging_history_ensure_locked();
-            if (messaging.persistent) (void)messaging_history_promote_sd_locked();
             messaging.storage_maintenance = false;
         }
         messaging_unlock();
@@ -1417,6 +1425,20 @@ esp_err_t solar_os_messaging_send(solar_os_conversation_id_t conversation_id,
     slot->message.delivery = SOLAR_OS_DELIVERY_QUEUED;
     slot->message.security_flags = conversation->security_flags;
     strlcpy(slot->message.body, body, sizeof(slot->message.body));
+    /*
+     * A message queued to a provider that is not running looks exactly
+     * like one queued to a provider that is merely slow, and the reason it
+     * is not moving is the one thing worth saying. The provider clears
+     * this when it picks the message up.
+     */
+    const messaging_provider_node_t *provider_node =
+        messaging_provider_node_locked(conversation->provider);
+    if (provider_node && !provider_node->status.running) {
+        snprintf(slot->message.error,
+                 sizeof(slot->message.error),
+                 "%s is not running",
+                 provider_node->status.name);
+    }
     error = messaging_history_commit_locked(slot);
     if (error != ESP_OK) { messaging_history_unlock(); return error; }
     messaging.messages[messaging.message_head] = *slot;

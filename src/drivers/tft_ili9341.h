@@ -29,6 +29,7 @@ typedef struct {
     bool st7796;
     bool st7789;
     bool gc9a01;
+    bool ili9488;
     bool invert_color;
     int power_pin;
     bool power_active_high;
@@ -43,6 +44,8 @@ typedef struct {
     const u8g2_cb_t *rotation;
 } tft_ili9341_config_t;
 
+struct ili9488_color_cache;
+
 typedef struct {
     spi_device_handle_t spi;
     u8g2_t u8g2;
@@ -51,6 +54,7 @@ typedef struct {
     uint8_t *line_buffer;
     uint8_t *line_buffer_alt;
     uint8_t *frame_scratch;
+    struct ili9488_color_cache *color_cache;
     size_t buffer_size;
     size_t shadow_size;
     size_t line_buffer_size;
@@ -63,7 +67,6 @@ typedef struct {
     uint8_t backlight_percent;
     bool indexed_surface_valid;
     bool backlight_power;
-    uint8_t backlight_level; /* pulse dimmer: current step, 0 = off */
     tft_ili9341_config_t config;
     u8x8_display_info_t display_info;
     uint16_t tile_width;

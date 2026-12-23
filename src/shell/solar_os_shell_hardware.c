@@ -14,9 +14,12 @@
 #include <string.h>
 
 #include "esp_err.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "solar_os_adc.h"
 #include "solar_os_adc_dpad.h"
 #include "solar_os_audio.h"
+#include "solar_os_audio_output.h"
 #include "solar_os_battery.h"
 #include "solar_os_ble_keyboard.h"
 #include "solar_os_ble.h"
@@ -24,6 +27,7 @@
 #include "solar_os_buses.h"
 #include "solar_os_config.h"
 #include "solar_os_gpio.h"
+#include "solar_os_gpio_controller.h"
 #include "solar_os_i2c.h"
 #include "solar_os_onewire.h"
 #include "solar_os_pins.h"
@@ -33,6 +37,7 @@
 #endif
 #include "solar_os_sensors.h"
 #include "solar_os_shell.h"
+#include "solar_os_shutdown.h"
 #include "solar_os_status_led.h"
 #include "solar_os_storage.h"
 #include "solar_os_disk_image.h"
@@ -52,13 +57,13 @@
 static const char * const disk_subcommands[] = {
     "status", "lsblk", "mount", "umount", "format",
 };
-static const char * const battery_subcommands[] = {"status", "config", "capacity", "min_voltage", "max_voltage"};
+static const char * const battery_subcommands[] = {"status", "config", "capacity", "runtime", "min_voltage", "max_voltage"};
 static const char * const ble_subcommands[] = {
     "status", "enable", "disable", "default", "keepalive", "scan", "pair", "forget", "gatt",
 };
 static const char * const ble_gatt_subcommands[] = {"status", "connect", "pair", "disconnect", "services", "chars", "read", "write", "write-nr"};
 static const char * const audio_subcommands[] = {
-    "status", "devices", "device", "default", "tone", "tone-async", "queue", "cancel", "level", "mute", "mic", "loopback", "off",
+    "status", "devices", "device", "default", "tone", "tone-async", "queue", "cancel", "level", "boost", "mute", "mic", "loopback", "off",
 };
 static const char * const uart_subcommands[] = {"status", "baud", "mode", "write", "read"};
 static const char * const led_subcommands[] = {"status", "on", "off", "toggle"};
@@ -277,6 +282,14 @@ static bool disk_print_mounted_volume(solar_os_shell_io_t *term,
                                  block.mount_point);
         return true;
     }
+    for (size_t i = 0; i < solar_os_storage_mount_count(); i++) {
+        solar_os_storage_mount_info_t mount;
+        if (solar_os_storage_get_mount(i, &mount) &&
+            (!strcmp(name, mount.name) || !strcmp(name, mount.mount_point))) {
+            solar_os_shell_io_printf(term, "Disk: mounted %s at %s\n", mount.name, mount.mount_point);
+            return true;
+        }
+    }
     return false;
 }
 
@@ -285,7 +298,7 @@ static void disk_print_usage(solar_os_shell_io_t *term)
     solar_os_shell_io_writeln(term, "usage:");
     solar_os_shell_io_writeln(term, "  disk [status]");
     solar_os_shell_io_writeln(term, "  disk lsblk");
-    solar_os_shell_io_writeln(term, "  disk mount [flash|sd0pN|usb0] [mount]");
+    solar_os_shell_io_writeln(term, "  disk mount [volume] [mount]");
     solar_os_shell_io_writeln(term, "  disk mount <image.img> <mount> [partition 1-4]");
     solar_os_shell_io_writeln(term, "  disk create <image.img> <MiB>");
     solar_os_shell_io_writeln(term, "  disk umount [flash|sd0pN|usb0|imgN|mount]");
@@ -331,6 +344,9 @@ void solar_os_shell_cmd_disk(solar_os_context_t *ctx, int argc, char **argv)
 
     if (strcmp(argv[1], "mount") == 0 && argc >= 3 &&
         strcmp(argv[2], "flash") && strcmp(argv[2], "usb0") &&
+#if SOLAR_OS_PACKAGE_DRIVER_STORAGE_QEMU_HOST
+        strcmp(argv[2], "host") && strcmp(argv[2], "/host") &&
+#endif
         (strncmp(argv[2], "sd0", 3) || strchr(argv[2], '/') || strchr(argv[2], '.'))) {
         if (argc < 4 || argc > 5 || (argc == 5 && (strlen(argv[4]) != 1 || argv[4][0] < '1' || argv[4][0] > '4'))) {
             solar_os_shell_io_writeln(term, "usage: disk mount <image.img> <mount> [partition 1-4]");
@@ -349,7 +365,7 @@ void solar_os_shell_cmd_disk(solar_os_context_t *ctx, int argc, char **argv)
     if (strcmp(argv[1], "mount") == 0) {
         if (argc > 4) {
             solar_os_shell_diag_unexpected(term, "disk mount", argv[4],
-                                           "disk mount [flash|sd0pN|usb0] [mount]");
+                                           "disk mount [volume] [mount]");
             return;
         }
 
@@ -455,6 +471,7 @@ static void battery_print_usage(solar_os_shell_io_t *term)
     solar_os_shell_io_writeln(term, "  battery [status]");
     solar_os_shell_io_writeln(term, "  battery config");
     solar_os_shell_io_writeln(term, "  battery capacity [mAh]");
+    solar_os_shell_io_writeln(term, "  battery runtime [hours] (full-charge runtime; 0 clears)");
     solar_os_shell_io_writeln(term, "  battery min_voltage [V|mV]");
     solar_os_shell_io_writeln(term, "  battery max_voltage [V|mV]");
 }
@@ -584,6 +601,48 @@ static void battery_print_config(solar_os_shell_io_t *term)
     }
     solar_os_shell_io_printf(term, "Min voltage: %s\n", min_voltage);
     solar_os_shell_io_printf(term, "Max voltage: %s\n", max_voltage);
+    if (config.runtime_min == 0U) {
+        solar_os_shell_io_writeln(term, "Full-charge runtime: unset");
+    } else {
+        solar_os_shell_io_printf(term, "Full-charge runtime: %" PRIu32 " h %" PRIu32 " min\n",
+                                 config.runtime_min / 60U, config.runtime_min % 60U);
+    }
+}
+
+static void battery_print_window_stats(solar_os_shell_io_t *term,
+                                       const char *name,
+                                       const solar_os_battery_window_status_t *window)
+{
+    if (window->current_valid) {
+        solar_os_shell_io_printf(term, "%s window estimated current: %+" PRId32 " mA\n",
+                                 name, window->current_ma);
+    } else {
+        solar_os_shell_io_printf(term, "%s window estimated current: unknown (%s)\n",
+                                 name, window->valid ? "capacity unavailable" : "collecting history");
+    }
+    if (window->valid) {
+        solar_os_shell_io_printf(term,
+                                 "%s window estimated voltage: %+" PRId32
+                                 " mV/hour (%" PRIu32 " s window)\n",
+                                 name, -window->voltage_drop_mvh, window->span_ms / 1000U);
+    } else {
+        solar_os_shell_io_printf(term, "%s window estimated voltage: unknown (collecting history)\n",
+                                 name);
+    }
+}
+
+static void battery_print_time_left(solar_os_shell_io_t *term,
+                                     const solar_os_battery_monitor_status_t *monitor)
+{
+    if (monitor->running && monitor->last_error == ESP_OK &&
+        monitor->sample_count > 0U && monitor->time_left_valid) {
+        char eta[24];
+        battery_format_minutes(monitor->time_left_min, eta, sizeof(eta));
+        solar_os_shell_io_printf(term, "Time left: %s estimated%s\n", eta,
+                                 monitor->time_left_seeded ? " (configured runtime)" : "");
+    } else {
+        solar_os_shell_io_writeln(term, "Time left: unknown");
+    }
 }
 
 static void battery_print_monitor_status(solar_os_shell_io_t *term)
@@ -617,24 +676,29 @@ static void battery_print_monitor_status(solar_os_shell_io_t *term)
                              (unsigned)(monitor.last_voltage_mv % 1000U),
                              (unsigned)monitor.last_percent,
                              age_s);
+    battery_print_window_stats(term, "Short", &monitor.short_window);
+    battery_print_window_stats(term, "Long", &monitor.long_window);
     solar_os_shell_io_printf(term,
                              "Trend: %s, power %s, %" PRId32 " mV/hour\n",
                              solar_os_battery_trend_name(monitor.trend),
                              monitor.external_power ?
                                 "external" :
-                                (monitor.trend == SOLAR_OS_BATTERY_TREND_DISCHARGING ?
+                                (monitor.external_power_known ||
+                                 monitor.trend == SOLAR_OS_BATTERY_TREND_DISCHARGING ?
                                     "battery" : "unknown"),
                              monitor.slope_mvh);
     if (monitor.time_left_valid) {
         char eta[24];
-        battery_format_minutes(monitor.time_left_min, eta, sizeof(eta));
-        solar_os_shell_io_printf(term, "Time left: %s estimated\n", eta);
+        battery_format_minutes(monitor.full_runtime_min, eta, sizeof(eta));
+        solar_os_shell_io_printf(term, "Estimated full charge runtime: %s%s\n", eta,
+                                 monitor.time_left_seeded ? " (configured runtime)" : "");
     } else {
-        solar_os_shell_io_writeln(term, "Time left: unknown");
+        solar_os_shell_io_writeln(term, "Estimated full charge runtime: unknown");
     }
+    battery_print_time_left(term, &monitor);
 }
 
-static void battery_print_status(solar_os_shell_io_t *term)
+static void battery_print_status(solar_os_shell_io_t *term, bool full)
 {
     solar_os_battery_status_t status;
     const esp_err_t err = solar_os_battery_get_status(&status);
@@ -645,6 +709,8 @@ static void battery_print_status(solar_os_shell_io_t *term)
         solar_os_shell_io_printf(term, "battery: read failed: %s\n", solar_os_shell_error_text(err));
         return;
     }
+    solar_os_battery_monitor_status_t monitor;
+    solar_os_battery_monitor_get_status(&monitor);
 
     solar_os_shell_io_printf(term,
                              "Battery: %u.%03u V\n",
@@ -656,11 +722,9 @@ static void battery_print_status(solar_os_shell_io_t *term)
                              status.percent_estimated ? " estimated" : "",
                              status.adc_calibrated ? "" : " (uncalibrated ADC)");
     const char *power = status.external_power ? "external" : "unknown";
-    if (!status.external_power && status.charging_known && !status.charging) {
+    if (!status.external_power && status.external_power_known) {
         power = "battery";
-    } else if (!status.external_power && !status.charging_known) {
-        solar_os_battery_monitor_status_t monitor;
-        solar_os_battery_monitor_get_status(&monitor);
+    } else if (!status.external_power && !status.external_power_known) {
         if (monitor.running && monitor.trend == SOLAR_OS_BATTERY_TREND_DISCHARGING) {
             power = "battery";
         }
@@ -670,14 +734,20 @@ static void battery_print_status(solar_os_shell_io_t *term)
         solar_os_shell_io_printf(term,
                                  "Charging: %s\n",
                                  status.charging ? "yes" : "no");
+    } else if (status.charging) {
+        solar_os_shell_io_writeln(term, "Charging: yes (estimated)");
+    } else if ((status.external_power_known && !status.external_power) ||
+               (monitor.running && monitor.trend == SOLAR_OS_BATTERY_TREND_DISCHARGING)) {
+        solar_os_shell_io_writeln(term, "Charging: no (estimated)");
     } else {
-        solar_os_shell_io_writeln(term,
-                                  status.charging ?
-                                      "Charging: yes (estimated)" :
-                                      "Charging: unknown");
+        solar_os_shell_io_writeln(term, "Charging: unknown");
     }
-    battery_print_config(term);
-    battery_print_monitor_status(term);
+    if (full) {
+        battery_print_config(term);
+        battery_print_monitor_status(term);
+    } else {
+        battery_print_time_left(term, &monitor);
+    }
 }
 
 static void battery_print_config_result(solar_os_shell_io_t *term,
@@ -724,6 +794,40 @@ static void battery_cmd_capacity(solar_os_shell_io_t *term, int argc, char **arg
 
     const esp_err_t err = solar_os_battery_set_capacity_mah((uint32_t)capacity);
     battery_print_config_result(term, "capacity", err);
+}
+
+static void battery_cmd_runtime(solar_os_shell_io_t *term, int argc, char **argv)
+{
+    if (argc == 2) {
+        solar_os_battery_config_t config;
+        solar_os_battery_get_config(&config);
+        if (config.runtime_min == 0U) {
+            solar_os_shell_io_writeln(term, "Full-charge runtime: unset");
+        } else {
+            solar_os_shell_io_printf(term, "Full-charge runtime: %" PRIu32 " h %" PRIu32 " min\n",
+                                     config.runtime_min / 60U, config.runtime_min % 60U);
+        }
+        return;
+    }
+    if (argc != 3) {
+        solar_os_shell_diag_unexpected(term, "battery runtime", argv[3],
+                                       "battery runtime [hours]");
+        return;
+    }
+
+    char *end = NULL;
+    errno = 0;
+    const double hours = strtod(argv[2], &end);
+    if (errno != 0 || end == argv[2] || *end != '\0' ||
+        !(hours >= 0.0 && hours <= SOLAR_OS_BATTERY_RUNTIME_MAX_MIN / 60U) ||
+        (hours > 0.0 && hours * 60.0 < 0.5)) {
+        solar_os_shell_diag_invalid(term, "battery runtime", "hours", argv[2],
+                                    "0 to 8760 hours, at least one minute; 0 clears",
+                                    "battery runtime [hours]", false);
+        return;
+    }
+    const uint32_t runtime_min = (uint32_t)(hours * 60.0 + 0.5);
+    battery_print_config_result(term, "runtime", solar_os_battery_set_runtime_min(runtime_min));
 }
 
 static void battery_cmd_min_voltage(solar_os_shell_io_t *term, int argc, char **argv)
@@ -786,8 +890,16 @@ void solar_os_shell_cmd_battery(solar_os_context_t *ctx, int argc, char **argv)
 {
     solar_os_shell_io_t *term = terminal(ctx);
 
-    if (argc == 1 || strcmp(argv[1], "status") == 0) {
-        battery_print_status(term);
+    if (argc == 1) {
+        battery_print_status(term, false);
+        return;
+    }
+    if (strcmp(argv[1], "status") == 0) {
+        if (argc != 2) {
+            solar_os_shell_diag_unexpected(term, "battery status", argv[2], "battery status");
+            return;
+        }
+        battery_print_status(term, true);
         return;
     }
 
@@ -805,6 +917,11 @@ void solar_os_shell_cmd_battery(solar_os_context_t *ctx, int argc, char **argv)
         return;
     }
 
+    if (strcmp(argv[1], "runtime") == 0) {
+        battery_cmd_runtime(term, argc, argv);
+        return;
+    }
+
     if (strcmp(argv[1], "min_voltage") == 0) {
         battery_cmd_min_voltage(term, argc, argv);
         return;
@@ -816,7 +933,7 @@ void solar_os_shell_cmd_battery(solar_os_context_t *ctx, int argc, char **argv)
     }
 
     solar_os_shell_diag_subcommand(term, "battery", argc, argv,
-                                   "battery [status|config|capacity|min_voltage|max_voltage] ...",
+                                   "battery [status|config|capacity|runtime|min_voltage|max_voltage] ...",
                                    battery_subcommands,
                                    sizeof(battery_subcommands) / sizeof(battery_subcommands[0]));
 }
@@ -1485,6 +1602,55 @@ static void ble_print_keyboard_keepalive(solar_os_shell_io_t *term)
         (unsigned)status.attempts);
 }
 
+static esp_err_t ble_print_pairing_progress(solar_os_shell_io_t *term,
+                                            const solar_os_ble_pairing_progress_t *progress)
+{
+    const char *stage = solar_os_ble_pairing_stage_text(progress->stage);
+    switch (progress->stage) {
+    case SOLAR_OS_BLE_PAIR_CONNECTING:
+        return solar_os_shell_io_printf(term, "%s: %s. Connecting...\n", stage, progress->keyboard);
+    case SOLAR_OS_BLE_PAIR_SCANNING:
+        return solar_os_shell_io_writeln(term, "Scanning for keyboards in pairing mode...");
+    case SOLAR_OS_BLE_PAIR_PASSKEY:
+        return solar_os_shell_io_printf(term, "Type %06lu on the BLE keyboard, then press Enter.\n",
+                                        (unsigned long)progress->passkey);
+    case SOLAR_OS_BLE_PAIR_READY:
+        return solar_os_shell_io_printf(term, "%s: %s\n", stage, progress->keyboard);
+    case SOLAR_OS_BLE_PAIR_FAILED:
+        return solar_os_shell_io_printf(term, "%s: %s\n", stage,
+                                        solar_os_shell_error_text(progress->error));
+    default:
+        return solar_os_shell_io_writeln(term, stage);
+    }
+}
+
+static void ble_wait_for_pairing(solar_os_context_t *ctx, solar_os_shell_io_t *term,
+                                 uint32_t cursor)
+{
+    while (!solar_os_shutdown_requested() && !ctx->exit_requested &&
+           !ctx->sleep_requested && !ctx->deep_sleep_requested) {
+        solar_os_ble_pairing_progress_t progress;
+        while (solar_os_ble_keyboard_pairing_progress(&cursor, &progress)) {
+            if (ble_print_pairing_progress(term, &progress) != ESP_OK ||
+                !solar_os_ble_pairing_stage_active(progress.stage)) {
+                return;
+            }
+        }
+
+        uint8_t input[16];
+        size_t count;
+        const esp_err_t err = solar_os_shell_io_poll_input(term, input, sizeof(input), &count);
+        if (err != ESP_OK && err != ESP_ERR_TIMEOUT) return;
+        for (size_t i = 0; i < count; i++) {
+            if (input[i] == 0x03 || input[i] == 0x1d || input[i] == SOLAR_OS_KEY_APP_EXIT) {
+                solar_os_shell_io_writeln(term, "Stopped showing progress. BLE pairing continues.");
+                return;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
 void solar_os_shell_cmd_ble(solar_os_context_t *ctx, int argc, char **argv)
 {
     char ble_status[64];
@@ -1614,11 +1780,14 @@ void solar_os_shell_cmd_ble(solar_os_context_t *ctx, int argc, char **argv)
             solar_os_shell_diag_unexpected(term, "ble pair", argv[2], "ble pair");
             return;
         }
-        const esp_err_t err = solar_os_ble_keyboard_start_pairing();
-        if (err == ESP_OK) {
-            solar_os_shell_io_writeln(term, "BLE pairing scan started");
-        } else {
+        uint32_t cursor;
+        const esp_err_t err = solar_os_ble_keyboard_start_pairing_report(&cursor);
+        if (err != ESP_OK) {
             solar_os_shell_io_printf(term, "BLE pairing failed: %s\n", solar_os_shell_error_text(err));
+        } else if (solar_os_shell_io_kind(term) == SOLAR_OS_SHELL_IO_KIND_PORT) {
+            ble_wait_for_pairing(ctx, term, cursor);
+        } else {
+            solar_os_shell_io_writeln(term, "BLE keyboard pairing requested");
         }
         return;
     }
@@ -1709,6 +1878,8 @@ static void audio_print_status(solar_os_shell_io_t *term)
                              (unsigned)status.channels,
                              (unsigned)status.bits_per_sample);
     solar_os_shell_io_printf(term, "Volume: %u\n", (unsigned)status.volume);
+    solar_os_shell_io_printf(term, "Boost: %s\n",
+                             solar_os_audio_boost_enabled() ? "enabled" : "disabled");
     solar_os_shell_io_write(term, "Mic gain: ");
     audio_print_gain(term, status.mic_gain_db);
     solar_os_shell_io_put_char(term, '\n');
@@ -1822,6 +1993,7 @@ static void audio_print_usage(solar_os_shell_io_t *term)
     solar_os_shell_io_writeln(term, "  audio queue");
     solar_os_shell_io_writeln(term, "  audio cancel <request-id>");
     solar_os_shell_io_writeln(term, "  audio level [volume]");
+    solar_os_shell_io_writeln(term, "  audio boost [enable|disable]");
     solar_os_shell_io_writeln(term, "  audio mute");
     solar_os_shell_io_writeln(term, "  audio mic [ms]");
     solar_os_shell_io_writeln(term, "  audio loopback [ms] [volume]");
@@ -2025,6 +2197,28 @@ static void audio_cmd_level(solar_os_shell_io_t *term, int argc, char **argv)
     solar_os_shell_io_printf(term, "speaker level: %u\n", (unsigned)volume);
 }
 
+static void audio_cmd_boost(solar_os_shell_io_t *term, int argc, char **argv)
+{
+    const char *usage = "audio boost [enable|disable]";
+    if (argc > 3) {
+        solar_os_shell_diag_unexpected(term, "audio boost", argv[3], usage);
+        return;
+    }
+    if (argc == 3) {
+        if (strcmp(argv[2], "enable") == 0) {
+            solar_os_audio_set_boost(true);
+        } else if (strcmp(argv[2], "disable") == 0) {
+            solar_os_audio_set_boost(false);
+        } else {
+            solar_os_shell_diag_invalid(term, "audio boost", "mode", argv[2],
+                                        "enable or disable", usage, false);
+            return;
+        }
+    }
+    solar_os_shell_io_printf(term, "Boost: %s\n",
+                             solar_os_audio_boost_enabled() ? "enabled" : "disabled");
+}
+
 static void audio_cmd_mic(solar_os_shell_io_t *term, int argc, char **argv)
 {
     uint32_t duration_ms = 1000;
@@ -2191,6 +2385,8 @@ void solar_os_shell_cmd_audio(solar_os_context_t *ctx, int argc, char **argv)
         audio_cmd_cancel(term, argc, argv);
     } else if (strcmp(argv[1], "level") == 0) {
         audio_cmd_level(term, argc, argv);
+    } else if (strcmp(argv[1], "boost") == 0) {
+        audio_cmd_boost(term, argc, argv);
     } else if (strcmp(argv[1], "mute") == 0) {
         if (argc > 2) {
             solar_os_shell_diag_unexpected(term, "audio mute", argv[2], "audio mute");
@@ -2234,7 +2430,7 @@ void solar_os_shell_cmd_audio(solar_os_context_t *ctx, int argc, char **argv)
         solar_os_shell_io_writeln(term, "audio: off");
     } else {
         solar_os_shell_diag_subcommand(term, "audio", argc, argv,
-                                       "audio [status|devices|device|default|tone|tone-async|queue|cancel|level|mute|mic|loopback|off] ...",
+                                       "audio [status|devices|device|default|tone|tone-async|queue|cancel|level|boost|mute|mic|loopback|off] ...",
                                        audio_subcommands,
                                        sizeof(audio_subcommands) / sizeof(audio_subcommands[0]));
     }
@@ -2689,16 +2885,6 @@ void solar_os_shell_cmd_led(solar_os_context_t *ctx, int argc, char **argv)
 #endif
 
 #if SOLAR_OS_PACKAGE_SERVICE_GPIO
-static void gpio_print_usage(solar_os_shell_io_t *term)
-{
-    solar_os_shell_io_writeln(term, "usage:");
-    solar_os_shell_io_writeln(term, "  gpio list");
-    solar_os_shell_io_writeln(term, "  gpio mode <pin> <in|out> [none|up|down]");
-    solar_os_shell_io_writeln(term, "  gpio read <pin>");
-    solar_os_shell_io_writeln(term, "  gpio write <pin> <0|1>");
-    solar_os_shell_io_writeln(term, "  gpio release <pin>");
-}
-
 static bool gpio_parse_pin(const char *text, int *pin)
 {
     size_t parsed = 0;
@@ -2708,6 +2894,83 @@ static bool gpio_parse_pin(const char *text, int *pin)
 
     *pin = (int)parsed;
     return true;
+}
+
+typedef struct {
+    int pin;
+    solar_os_gpio_line_ref_t line;
+    char name[SOLAR_OS_GPIO_CONTROLLER_NAME_MAX + 4];
+} gpio_target_t;
+
+typedef enum {
+    GPIO_ACCESS_MODE,
+    GPIO_ACCESS_READ,
+    GPIO_ACCESS_WRITE,
+} gpio_access_t;
+
+static bool gpio_parse_target(const char *text, gpio_target_t *target)
+{
+    if (gpio_parse_pin(text, &target->pin)) {
+        snprintf(target->name, sizeof(target->name), "GPIO%d", target->pin);
+        return true;
+    }
+#if SOLAR_OS_PACKAGE_SERVICE_EXPANSION
+    if (solar_os_gpio_line_parse(text, &target->line) && !solar_os_gpio_line_is_native(&target->line)) {
+        target->pin = -1;
+        snprintf(target->name, sizeof(target->name), "%s:%u", target->line.controller,
+                 (unsigned)target->line.line);
+        return true;
+    }
+#endif
+    return false;
+}
+
+#if SOLAR_OS_PACKAGE_SERVICE_EXPANSION
+static esp_err_t gpio_access_line(const solar_os_gpio_line_ref_t *line, gpio_access_t access,
+                                  solar_os_gpio_mode_t mode, solar_os_gpio_pull_t pull, bool *level)
+{
+    /* Each operation owns the line until the I/O finishes, including across shells. */
+    static uint32_t sequence;
+    char owner[SOLAR_OS_RESOURCE_OWNER_MAX];
+    snprintf(owner, sizeof(owner), "gpio-shell-op:%08" PRIx32,
+             __atomic_add_fetch(&sequence, 1, __ATOMIC_RELAXED));
+    uint8_t controller_id;
+    esp_err_t err = solar_os_gpio_line_claim_controller(line, owner, &controller_id);
+    if (err != ESP_OK) return err;
+
+    switch (access) {
+    case GPIO_ACCESS_MODE: {
+        const solar_os_gpio_line_mode_t line_mode = mode == SOLAR_OS_GPIO_MODE_INPUT
+            ? SOLAR_OS_GPIO_LINE_MODE_INPUT : SOLAR_OS_GPIO_LINE_MODE_OUTPUT;
+        const solar_os_gpio_line_pull_t line_pull = pull == SOLAR_OS_GPIO_PULL_UP ? SOLAR_OS_GPIO_LINE_PULL_UP
+            : pull == SOLAR_OS_GPIO_PULL_DOWN ? SOLAR_OS_GPIO_LINE_PULL_DOWN : SOLAR_OS_GPIO_LINE_PULL_NONE;
+        err = solar_os_gpio_line_configure(line, line_mode, line_pull);
+        break;
+    }
+    case GPIO_ACCESS_READ:
+        err = solar_os_gpio_line_read(line, level);
+        break;
+    case GPIO_ACCESS_WRITE:
+        err = solar_os_gpio_line_write(line, *level);
+        break;
+    }
+    (void)solar_os_resource_release(SOLAR_OS_RESOURCE_GPIO_LINE, controller_id, line->line, owner);
+    return err;
+}
+#endif
+
+static esp_err_t gpio_access_target(const gpio_target_t *target, gpio_access_t access,
+                                    solar_os_gpio_mode_t mode, solar_os_gpio_pull_t pull, bool *level)
+{
+#if SOLAR_OS_PACKAGE_SERVICE_EXPANSION
+    if (target->pin < 0) return gpio_access_line(&target->line, access, mode, pull, level);
+#endif
+    switch (access) {
+    case GPIO_ACCESS_MODE: return solar_os_gpio_configure(target->pin, mode, pull);
+    case GPIO_ACCESS_READ: return solar_os_gpio_read(target->pin, level);
+    case GPIO_ACCESS_WRITE: return solar_os_gpio_write(target->pin, *level);
+    }
+    return ESP_ERR_INVALID_ARG;
 }
 
 static void gpio_print_error(solar_os_shell_io_t *term, const char *action, int pin, esp_err_t err)
@@ -2741,6 +3004,17 @@ static void gpio_print_error(solar_os_shell_io_t *term, const char *action, int 
                              solar_os_shell_error_text(err));
 }
 
+static void gpio_print_target_error(solar_os_shell_io_t *term, const char *action,
+                                    const gpio_target_t *target, esp_err_t err)
+{
+    if (target->pin >= 0) {
+        gpio_print_error(term, action, target->pin, err);
+        return;
+    }
+    solar_os_shell_io_printf(term, "gpio %s %s failed: %s\n",
+                             action, target->name, solar_os_shell_error_text(err));
+}
+
 static void gpio_print_pin_info(solar_os_shell_io_t *term, const solar_os_gpio_pin_info_t *info)
 {
     const char *role = info->role != NULL ? info->role : "";
@@ -2771,86 +3045,97 @@ static void gpio_cmd_list(solar_os_shell_io_t *term)
 {
     if (!solar_os_board_has(SOLAR_OS_BOARD_CAP_GPIO)) {
         solar_os_shell_io_table_writeln(term, "gpio: GPIO hardware not available on this board");
-        return;
-    }
-    for (size_t i = 0; i < solar_os_gpio_pin_count(); i++) {
-        solar_os_gpio_pin_info_t info;
-        if (solar_os_gpio_get_pin_info(i, &info)) {
-            gpio_print_pin_info(term, &info);
+    } else {
+        for (size_t i = 0; i < solar_os_gpio_pin_count(); i++) {
+            solar_os_gpio_pin_info_t info;
+            if (solar_os_gpio_get_pin_info(i, &info)) {
+                gpio_print_pin_info(term, &info);
+            }
         }
     }
+#if SOLAR_OS_PACKAGE_SERVICE_EXPANSION
+    for (size_t i = 0; i < solar_os_gpio_controller_count(); i++) {
+        solar_os_gpio_controller_info_t controller;
+        if (solar_os_gpio_controller_get(i, &controller)) {
+            solar_os_shell_io_table_printf(term, "%s:0..%u\n", controller.name, controller.line_count - 1U);
+        }
+    }
+#endif
 }
 
 static void gpio_cmd_mode(solar_os_shell_io_t *term, int argc, char **argv)
 {
-    int pin = -1;
+    gpio_target_t target;
     solar_os_gpio_mode_t mode;
     solar_os_gpio_pull_t pull = SOLAR_OS_GPIO_PULL_NONE;
 
     if (argc < 4 ||
         argc > 5 ||
-        !gpio_parse_pin(argv[2], &pin) ||
+        !gpio_parse_target(argv[2], &target) ||
         !solar_os_gpio_parse_mode(argv[3], &mode) ||
         (argc == 5 && !solar_os_gpio_parse_pull(argv[4], &pull))) {
         solar_os_shell_diag_problem(term, "gpio mode", "invalid pin, mode, pull, or argument count",
-                                    "gpio mode <pin> <in|out> [none|up|down]", NULL);
+                                    "gpio mode <pin|controller:line> <in|out> [none|up|down]", NULL);
         return;
     }
 
-    const esp_err_t err = solar_os_gpio_configure(pin, mode, pull);
+    const esp_err_t err = gpio_access_target(&target, GPIO_ACCESS_MODE, mode, pull, NULL);
     if (err != ESP_OK) {
-        gpio_print_error(term, "mode", pin, err);
+        gpio_print_target_error(term, "mode", &target, err);
         return;
     }
 
     solar_os_shell_io_printf(term,
-                             "GPIO%d: %s pull %s\n",
-                             pin,
+                             "%s: %s pull %s\n",
+                             target.name,
                              solar_os_gpio_mode_name(mode),
                              solar_os_gpio_pull_name(pull));
 }
 
 static void gpio_cmd_read(solar_os_shell_io_t *term, int argc, char **argv)
 {
-    int pin = -1;
+    gpio_target_t target;
     bool level = false;
 
-    if (argc != 3 || !gpio_parse_pin(argv[2], &pin)) {
-        solar_os_shell_diag_problem(term, "gpio read", "expected one GPIO pin from 0 to 48",
-                                    "gpio read <pin>", NULL);
+    if (argc != 3 || !gpio_parse_target(argv[2], &target)) {
+        solar_os_shell_diag_problem(term, "gpio read", "expected one GPIO pin or controller line",
+                                    "gpio read <pin|controller:line>", NULL);
         return;
     }
 
-    const esp_err_t err = solar_os_gpio_read(pin, &level);
+    const esp_err_t err = gpio_access_target(&target, GPIO_ACCESS_READ,
+        SOLAR_OS_GPIO_MODE_INPUT, SOLAR_OS_GPIO_PULL_NONE, &level);
     if (err != ESP_OK) {
-        gpio_print_error(term, "read", pin, err);
+        gpio_print_target_error(term, "read", &target, err);
         return;
     }
 
-    solar_os_shell_io_printf(term, "GPIO%d: %u\n", pin, level ? 1U : 0U);
+    solar_os_shell_io_printf(term, "%s: %u\n", target.name, level ? 1U : 0U);
 }
 
 static void gpio_cmd_write(solar_os_shell_io_t *term, int argc, char **argv)
 {
-    int pin = -1;
-    uint8_t level = 0;
+    gpio_target_t target;
+    uint8_t value = 0;
 
     if (argc != 4 ||
-        !gpio_parse_pin(argv[2], &pin) ||
-        !parse_u8(argv[3], &level) ||
-        level > 1) {
+        !gpio_parse_target(argv[2], &target) ||
+        !parse_u8(argv[3], &value) ||
+        value > 1) {
         solar_os_shell_diag_problem(term, "gpio write", "invalid pin, level, or argument count",
-                                    "gpio write <pin> <0|1>", NULL);
+                                    "gpio write <pin|controller:line> <0|1>", NULL);
         return;
     }
 
-    const esp_err_t err = solar_os_gpio_write(pin, level != 0);
+    bool level = value != 0;
+    const esp_err_t err = gpio_access_target(&target, GPIO_ACCESS_WRITE,
+        SOLAR_OS_GPIO_MODE_OUTPUT, SOLAR_OS_GPIO_PULL_NONE, &level);
     if (err != ESP_OK) {
-        gpio_print_error(term, "write", pin, err);
+        gpio_print_target_error(term, "write", &target, err);
         return;
     }
 
-    solar_os_shell_io_printf(term, "GPIO%d <- %u\n", pin, (unsigned)level);
+    solar_os_shell_io_printf(term, "%s <- %u\n", target.name, (unsigned)value);
 }
 
 static void gpio_cmd_release(solar_os_shell_io_t *term, int argc, char **argv)

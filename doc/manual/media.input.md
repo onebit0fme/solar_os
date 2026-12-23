@@ -275,7 +275,9 @@ axes mean; SolarOS does not turn them into arrows or other keys.
 The `screen-keyboard` background job provides a full virtual keyboard or a
 symbol palette above display applications. Start it with
 `job start screen-keyboard mode=full` or `mode=symbols`, then toggle it with
-Ctrl+Space or an upward swipe from the bottom edge. See
+Ctrl+Space or an upward swipe from the bottom edge. With multiple keyboard
+layouts, Ctrl+Space switches layouts; start the job with
+`trigger=ctrl+alt+space` to give it a separate toggle. See
 [screen-keyboard](jobs.reference.md#screen-keyboard) for controls and bindings.
 
 ## Audio
@@ -326,7 +328,16 @@ same keyboard address is paired again, including after keyboard firmware changes
 move its GATT handles. `ble pair` performs that forget operation before it scans
 for a replacement, so switching keyboards does not retain the previous keyboard
 bond. If a keyboard still has an orphaned bond from an older SolarOS release,
-explicit pairing replaces that conflicting bond. On boards with a system KEY,
+explicit pairing replaces that conflicting bond.
+
+Put the keyboard in pairing mode before starting. The display popup and port
+shell report the scan result and pairing progress. If a six-digit code
+appears, type it on the BLE keyboard being paired, including any leading zeroes,
+then press Enter on that keyboard. The display popup closes when the keyboard
+is ready to use. If no keyboard is found, check its pairing mode and try again.
+On a port shell, Ctrl+C returns to the prompt while pairing continues.
+
+On boards with a system KEY,
 `setterm powerkey long ble-pair` assigns this operation to a hold. It is the
 default on targets without a board-owned wired
 keyboard; targets with one default to suspend. Pairing has no user cancellation

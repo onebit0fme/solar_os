@@ -27,7 +27,7 @@
 #include "solar_os_task.h"
 #include "solar_os_text_search.h"
 #include "solar_os_webp_decoder.h"
-#include "solar_os_wifi.h"
+#include "solar_os_network.h"
 
 #define WEB_URL_MAX 256
 #define WEB_STATUS_MAX 96
@@ -56,10 +56,10 @@ SOLAR_OS_TASK_REQUIRE_FOREGROUND_STACK(WEB_TASK_STACK);
 #define WEB_TIMEOUT_MS 12000
 #define WEB_REDIRECT_MAX 5
 #define WEB_MARGIN_X 5
-#define WEB_HEADER_HEIGHT 18
-#define WEB_NAV_BUTTON_SIZE 18
-#define WEB_NAV_BUTTON_COUNT 3
-#define WEB_NAV_TITLE_X (WEB_NAV_BUTTON_SIZE * WEB_NAV_BUTTON_COUNT + 4)
+#define WEB_HEADER_HEIGHT 34
+#define WEB_NAV_BUTTON_SIZE 28
+#define WEB_NAV_MARGIN 3
+#define WEB_NAV_CHAR_WIDTH 6
 #define WEB_FOOTER_HEIGHT 12
 #define WEB_MAX_ZOOM 4
 #define WEB_CONTROL_BOX_SIZE 11
@@ -189,6 +189,7 @@ typedef struct {
     bool active;
     bool suspended;
     bool loading;
+    bool stopping;
     bool loaded;
     bool redraw;
     bool html_truncated;
@@ -238,6 +239,10 @@ typedef struct {
     bool pointer_visible;
     int pointer_x;
     int pointer_y;
+    bool address_editing;
+    bool address_selected;
+    size_t address_cursor;
+    char address[WEB_URL_MAX];
     char url[WEB_URL_MAX];
     char base_url[WEB_URL_MAX];
     char status[WEB_STATUS_MAX];
@@ -263,6 +268,40 @@ typedef struct {
     uint8_t line_height;
     uint8_t baseline;
 } web_text_metrics_t;
+
+typedef struct {
+    int button_width;
+    int address_x;
+    int address_width;
+    int go_x;
+} web_toolbar_layout_t;
+
+static web_toolbar_layout_t web_toolbar_layout(int width)
+{
+    const int button_width = width < 200 ? 20 : WEB_NAV_BUTTON_SIZE;
+    const int address_x = WEB_NAV_MARGIN + 3 * (button_width + WEB_NAV_MARGIN);
+    const int go_x = width - WEB_NAV_MARGIN - button_width;
+    return (web_toolbar_layout_t) {
+        .button_width = button_width,
+        .address_x = address_x,
+        .address_width = go_x - WEB_NAV_MARGIN - address_x,
+        .go_x = go_x,
+    };
+}
+
+static bool web_request_active(void)
+{
+    return web.loading || web.stopping ||
+        (web.mjpeg_stream && web.task != NULL && !web.task_done);
+}
+
+static size_t web_address_window_start(int field_width)
+{
+    const size_t visible = field_width > 8 ?
+        (size_t)((field_width - 8) / WEB_NAV_CHAR_WIDTH) : 1U;
+    return web.address_editing && !web.address_selected && web.address_cursor >= visible ?
+        web.address_cursor - visible + 1U : 0U;
+}
 
 static web_text_metrics_t web_text_metrics(void)
 {
@@ -671,9 +710,7 @@ static esp_err_t web_prepare_mjpeg_worker(web_http_worker_t *worker)
     const esp_err_t error = solar_os_mjpeg_parser_init(
         &worker->parser,
         worker->frame_buffer,
-        WEB_IMAGE_MAX_BYTES,
-        web_mjpeg_decode_frame,
-        worker);
+        WEB_IMAGE_MAX_BYTES);
     if (error != ESP_OK) {
         solar_os_memory_free(worker->frame_buffer);
         worker->frame_buffer = NULL;
@@ -713,7 +750,10 @@ static esp_err_t web_http_event(const solar_os_http_event_t *event, void *user_d
             }
             return solar_os_mjpeg_parser_feed(&worker->parser,
                                               event->data,
-                                              event->data_len);
+                                              event->data_len,
+                                              web_mjpeg_decode_frame,
+                                              worker,
+                                              NULL);
         }
         web_append_html(event->data, event->data_len);
     }
@@ -2489,10 +2529,21 @@ done:
     solar_os_task_delete_external(NULL);
 }
 
+static int web_header_height(int height)
+{
+    return height <= 64 ? 9 : WEB_HEADER_HEIGHT;
+}
+
+static int web_footer_height(int height)
+{
+    return height <= 64 ? 8 : WEB_FOOTER_HEIGHT;
+}
+
 static int web_body_height(solar_os_gfx_t *gfx)
 {
     const int height = (int)solar_os_gfx_height(gfx);
-    const int body = height - WEB_HEADER_HEIGHT - WEB_FOOTER_HEIGHT - 2;
+    const int body = height - web_header_height(height) - web_footer_height(height) -
+        (height <= 64 ? 0 : 2);
     const int line_height = web_text_metrics().line_height;
     return body > line_height ? body : line_height;
 }
@@ -2506,13 +2557,20 @@ static int web_line_height_at(int line_index)
                                               web_text_metrics().line_height;
 }
 
+static int web_visible_line_height(int line_index, int screen_height)
+{
+    const int line = web_line_height_at(line_index);
+    const int body = screen_height - web_header_height(screen_height) - web_footer_height(screen_height);
+    return screen_height <= 64 && body > 0 && line > body ? body : line;
+}
+
 static int web_visible_line_count(solar_os_gfx_t *gfx)
 {
     const int body = web_body_height(gfx);
     int used = 0;
     int count = 0;
     for (int i = web.scroll; i < (int)web.line_count; i++) {
-        const int line_height = web_line_height_at(i);
+        const int line_height = web_visible_line_height(i, solar_os_gfx_height(gfx));
         if (count > 0 && used + line_height > body) {
             break;
         }
@@ -2642,7 +2700,7 @@ static void web_draw_text_clipped(solar_os_gfx_t *gfx,
                                   const char *text,
                                   size_t max_chars)
 {
-    char clipped[WEB_LINE_MAX];
+    char clipped[WEB_URL_MAX];
     if (text == NULL) {
         return;
     }
@@ -2967,19 +3025,96 @@ static void web_draw_image(solar_os_gfx_t *gfx,
 }
 
 static void web_draw_nav_button(solar_os_gfx_t *gfx,
-                                int index,
+                                int x,
+                                int width,
                                 solar_os_gfx_icon_t icon,
                                 bool enabled)
 {
-    const int x = index * WEB_NAV_BUTTON_SIZE;
-    solar_os_gfx_set_color(gfx, enabled ? SOLAR_OS_GFX_COLOR_WHITE :
+    solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_WHITE);
+    solar_os_gfx_fill_rect(gfx, x, WEB_NAV_MARGIN, width, WEB_NAV_BUTTON_SIZE);
+    solar_os_gfx_set_color(gfx, enabled ? SOLAR_OS_GFX_COLOR_BLACK :
                                           SOLAR_OS_GFX_COLOR_LIGHT);
-    solar_os_gfx_icon(gfx, x + 5, 5, icon, SOLAR_OS_GFX_ICON_SIZE_8);
-    solar_os_gfx_line(gfx,
-                      x + WEB_NAV_BUTTON_SIZE - 1,
-                      2,
-                      x + WEB_NAV_BUTTON_SIZE - 1,
-                      WEB_HEADER_HEIGHT - 3);
+    solar_os_gfx_rect(gfx, x, WEB_NAV_MARGIN, width, WEB_NAV_BUTTON_SIZE);
+    solar_os_gfx_icon(gfx, x + (width - 16) / 2, WEB_NAV_MARGIN + 6,
+                      icon, SOLAR_OS_GFX_ICON_SIZE_16);
+}
+
+static void web_draw_toolbar(solar_os_gfx_t *gfx, int width)
+{
+    if (web_header_height(solar_os_gfx_height(gfx)) != WEB_HEADER_HEIGHT) {
+        const int address_x = width >= 60 ? 32 : 1;
+        const int field_width = width - address_x;
+        solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_BLACK);
+        solar_os_gfx_fill_rect(gfx, 0, 0, width, 9);
+        solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_WHITE);
+        solar_os_gfx_set_font(gfx, SOLAR_OS_GFX_FONT_BITMAP_8);
+        if (address_x > 1) solar_os_gfx_text(gfx, 1, 7, "< > R");
+        const size_t start = web_address_window_start(field_width);
+        web_draw_text_clipped(gfx, address_x, 7, web.address + start, (size_t)field_width / 6U);
+        if (web.address_editing && !web.address_selected) {
+            const int cursor_x = address_x + (int)(web.address_cursor - start) * 6;
+            if (cursor_x < width) {
+                const int end = cursor_x + 4 < width ? cursor_x + 4 : width - 1;
+                solar_os_gfx_line(gfx, cursor_x, 8, end, 8);
+            }
+        }
+        return;
+    }
+    const web_toolbar_layout_t layout = web_toolbar_layout(width);
+    const bool busy = web_request_active();
+    solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_LIGHT);
+    solar_os_gfx_fill_rect(gfx, 0, 0, width, WEB_HEADER_HEIGHT);
+    solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_BLACK);
+    solar_os_gfx_line(gfx, 0, WEB_HEADER_HEIGHT - 1, width - 1, WEB_HEADER_HEIGHT - 1);
+    web_draw_nav_button(gfx, WEB_NAV_MARGIN, layout.button_width,
+                        SOLAR_OS_GFX_ICON_ARROW_LEFT,
+                        web.back_history_count > 0U && !web.stopping);
+    web_draw_nav_button(gfx, WEB_NAV_MARGIN * 2 + layout.button_width,
+                        layout.button_width, SOLAR_OS_GFX_ICON_ARROW_RIGHT,
+                        web.forward_history_count > 0U && !web.stopping);
+    web_draw_nav_button(gfx, WEB_NAV_MARGIN * 3 + layout.button_width * 2,
+                        layout.button_width,
+                        busy ? SOLAR_OS_GFX_ICON_MEDIA_STOP : SOLAR_OS_GFX_ICON_RELOAD,
+                        !web.stopping && (busy || web.url[0] != '\0'));
+
+    solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_WHITE);
+    solar_os_gfx_fill_rect(gfx, layout.address_x, WEB_NAV_MARGIN,
+                           layout.address_width, WEB_NAV_BUTTON_SIZE);
+    solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_BLACK);
+    solar_os_gfx_rect(gfx, layout.address_x, WEB_NAV_MARGIN,
+                      layout.address_width, WEB_NAV_BUTTON_SIZE);
+    if (web.address_editing) {
+        solar_os_gfx_rect(gfx, layout.address_x + 1, WEB_NAV_MARGIN + 1,
+                          layout.address_width - 2, WEB_NAV_BUTTON_SIZE - 2);
+    }
+    if (web.address_editing && web.address_selected) {
+        solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_LIGHT);
+        solar_os_gfx_fill_rect(gfx, layout.address_x + 3, WEB_NAV_MARGIN + 4,
+                               layout.address_width - 6, WEB_NAV_BUTTON_SIZE - 8);
+    }
+    const size_t start = web_address_window_start(layout.address_width);
+    const size_t visible = layout.address_width > 8 ?
+        (size_t)((layout.address_width - 8) / WEB_NAV_CHAR_WIDTH) : 0U;
+    solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_BLACK);
+    solar_os_gfx_set_font(gfx, SOLAR_OS_GFX_FONT_MONO_12);
+    web_draw_text_clipped(gfx, layout.address_x + 4, WEB_NAV_MARGIN + 18,
+                          web.address + start, visible);
+    if (web.address_editing && !web.address_selected) {
+        const int cursor_x = layout.address_x + 4 +
+            (int)(web.address_cursor - start) * WEB_NAV_CHAR_WIDTH;
+        solar_os_gfx_line(gfx, cursor_x, WEB_NAV_MARGIN + 7,
+                          cursor_x, WEB_NAV_MARGIN + 21);
+    }
+
+    solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_WHITE);
+    solar_os_gfx_fill_rect(gfx, layout.go_x, WEB_NAV_MARGIN,
+                           layout.button_width, WEB_NAV_BUTTON_SIZE);
+    solar_os_gfx_set_color(gfx, web.stopping ? SOLAR_OS_GFX_COLOR_LIGHT :
+                                                            SOLAR_OS_GFX_COLOR_BLACK);
+    solar_os_gfx_rect(gfx, layout.go_x, WEB_NAV_MARGIN,
+                      layout.button_width, WEB_NAV_BUTTON_SIZE);
+    solar_os_gfx_text(gfx, layout.go_x + (layout.button_width - 12) / 2,
+                      WEB_NAV_MARGIN + 18, "Go");
 }
 
 static void web_draw_pointer(solar_os_gfx_t *gfx)
@@ -2987,9 +3122,9 @@ static void web_draw_pointer(solar_os_gfx_t *gfx)
     if (!web.pointer_visible) {
         return;
     }
-    solar_os_gfx_set_color(gfx, web.pointer_y < WEB_HEADER_HEIGHT ?
-                                SOLAR_OS_GFX_COLOR_WHITE :
-                                SOLAR_OS_GFX_COLOR_BLACK);
+    solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_WHITE);
+    solar_os_gfx_circle(gfx, web.pointer_x, web.pointer_y, 4);
+    solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_BLACK);
     solar_os_gfx_circle(gfx, web.pointer_x, web.pointer_y, 3);
     solar_os_gfx_line(gfx, web.pointer_x - 4, web.pointer_y,
                       web.pointer_x + 4, web.pointer_y);
@@ -3006,6 +3141,9 @@ static void web_render(solar_os_context_t *ctx)
 
     const int width = (int)solar_os_gfx_width(gfx);
     const int height = (int)solar_os_gfx_height(gfx);
+    const int header_height = web_header_height(height);
+    const int footer_height = web_footer_height(height);
+    const bool compact = height <= 64;
     const web_text_metrics_t metrics = web_text_metrics();
     const size_t footer_max_chars = width > 12 ?
         (size_t)((width - 2 * WEB_MARGIN_X) / 6) : 20U;
@@ -3015,52 +3153,28 @@ static void web_render(solar_os_context_t *ctx)
     web_clamp_scroll(gfx);
     solar_os_gfx_clear(gfx, SOLAR_OS_GFX_COLOR_WHITE);
 
-    solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_BLACK);
-    solar_os_gfx_fill_rect(gfx, 0, 0, width, WEB_HEADER_HEIGHT);
-    solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_WHITE);
-    solar_os_gfx_set_font(gfx, SOLAR_OS_GFX_FONT_BOLD);
-    web_draw_nav_button(gfx, 0, SOLAR_OS_GFX_ICON_ARROW_LEFT,
-                        web.back_history_count > 0U && !web.loading);
-    web_draw_nav_button(gfx, 1, SOLAR_OS_GFX_ICON_RELOAD,
-                        web.url[0] != '\0' && !web.loading);
-    web_draw_nav_button(gfx, 2, SOLAR_OS_GFX_ICON_ARROW_RIGHT,
-                        web.forward_history_count > 0U && !web.loading);
-    solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_WHITE);
-    solar_os_gfx_set_font(gfx, SOLAR_OS_GFX_FONT_BOLD);
-    char header[WEB_LINE_MAX];
-    if (web.search.input_active) {
-        snprintf(header, sizeof(header), "Find: %s_", web.search.input);
-    } else if (web.loaded && web.item_count > 0) {
-        snprintf(header,
-                 sizeof(header),
-                 "web z%d %d/%u",
-                 web.zoom,
-                 web.selected_item >= 0 ? web.selected_item + 1 : 0,
-                 (unsigned)web.item_count);
-    } else if (web.loaded) {
-        snprintf(header, sizeof(header), "web z%d", web.zoom);
-    } else {
-        strlcpy(header, web.loading ? "web loading" : "web", sizeof(header));
-    }
-    web_draw_text_clipped(gfx,
-                          WEB_NAV_TITLE_X,
-                          13,
-                          header,
-                          width > WEB_NAV_TITLE_X ?
-                              (size_t)((width - WEB_NAV_TITLE_X) / 6) : 1U);
+    web_draw_toolbar(gfx, width);
 
-    solar_os_gfx_set_font(gfx, SOLAR_OS_GFX_FONT_SMALL);
+    solar_os_gfx_set_font(gfx, compact ? SOLAR_OS_GFX_FONT_BITMAP_8 : SOLAR_OS_GFX_FONT_SMALL);
     solar_os_gfx_set_color(gfx, SOLAR_OS_GFX_COLOR_BLACK);
-    const int url_y = height - 3;
+    const int url_y = height - (compact ? 1 : 3);
     char footer[WEB_STATUS_MAX];
-    web_selection_status(footer, sizeof(footer));
+    if (web.search.input_active) {
+        snprintf(footer, sizeof(footer), "Find: %s_", web.search.input);
+    } else if (web.address_editing) {
+        strlcpy(footer, web.status, sizeof(footer));
+    } else {
+        web_selection_status(footer, sizeof(footer));
+    }
     web_draw_text_clipped(gfx, WEB_MARGIN_X, url_y, footer, footer_max_chars);
 
     if (web.loading) {
-        solar_os_gfx_set_font(gfx, SOLAR_OS_GFX_FONT_BOLD);
-        solar_os_gfx_text(gfx, WEB_MARGIN_X, WEB_HEADER_HEIGHT + 24, "Loading...");
-        solar_os_gfx_set_font(gfx, SOLAR_OS_GFX_FONT_SMALL);
-        solar_os_gfx_text(gfx, WEB_MARGIN_X, WEB_HEADER_HEIGHT + 40, web.url);
+        solar_os_gfx_set_font(gfx, compact ? SOLAR_OS_GFX_FONT_BITMAP_8 : SOLAR_OS_GFX_FONT_BOLD);
+        solar_os_gfx_text(gfx, WEB_MARGIN_X, header_height + (compact ? 9 : 24), "Loading...");
+        if (!compact) {
+            solar_os_gfx_set_font(gfx, SOLAR_OS_GFX_FONT_SMALL);
+            solar_os_gfx_text(gfx, WEB_MARGIN_X, header_height + 40, web.url);
+        }
         web_draw_pointer(gfx);
         solar_os_gfx_present(gfx);
         web.redraw = false;
@@ -3068,18 +3182,20 @@ static void web_render(solar_os_context_t *ctx)
     }
 
     if (!web.loaded) {
-        solar_os_gfx_set_font(gfx, SOLAR_OS_GFX_FONT_BOLD);
-        solar_os_gfx_text(gfx, WEB_MARGIN_X, WEB_HEADER_HEIGHT + 24, "web URL");
-        solar_os_gfx_set_font(gfx, SOLAR_OS_GFX_FONT_SMALL);
-        solar_os_gfx_text(gfx, WEB_MARGIN_X, WEB_HEADER_HEIGHT + 40,
-                          "pointer opens links, N/P selects");
+        solar_os_gfx_set_font(gfx, compact ? SOLAR_OS_GFX_FONT_BITMAP_8 : SOLAR_OS_GFX_FONT_BOLD);
+        solar_os_gfx_text(gfx, WEB_MARGIN_X, header_height + (compact ? 9 : 24),
+                          compact ? "Ctrl+L URL" : "Open a web page");
+        if (!compact) {
+            solar_os_gfx_set_font(gfx, SOLAR_OS_GFX_FONT_SMALL);
+            solar_os_gfx_text(gfx, WEB_MARGIN_X, header_height + 40, "Ctrl+L: address  Ctrl +/-: zoom");
+        }
         web_draw_pointer(gfx);
         solar_os_gfx_present(gfx);
         web.redraw = false;
         return;
     }
 
-    int y = WEB_HEADER_HEIGHT;
+    int y = header_height;
     for (int row = 0; row < (int)web.line_count; row++) {
         const int line_index = web.scroll + row;
         if (line_index < 0 || line_index >= (int)web.line_count) {
@@ -3087,8 +3203,8 @@ static void web_render(solar_os_context_t *ctx)
         }
 
         const web_line_t *line = &web.lines[line_index];
-        const int line_height = line->height > 0 ? line->height : metrics.line_height;
-        if (y + line_height > height - WEB_FOOTER_HEIGHT) {
+        const int line_height = web_visible_line_height(line_index, height);
+        if (y + line_height > height - footer_height) {
             break;
         }
 
@@ -3135,7 +3251,7 @@ static void web_render(solar_os_context_t *ctx)
                                       line->text,
                                       body_max_chars);
             }
-        } else if (line->control_index >= 0 && line->control_index < (int)web.control_count) {
+        } else if (!compact && line->control_index >= 0 && line->control_index < (int)web.control_count) {
             web_draw_control_widget(gfx,
                                     &web.controls[line->control_index],
                                     WEB_MARGIN_X,
@@ -3143,12 +3259,12 @@ static void web_render(solar_os_context_t *ctx)
                                     width > 2 * WEB_MARGIN_X ? width - 2 * WEB_MARGIN_X : width,
                                     selected);
         } else {
-            solar_os_gfx_set_font(gfx,
+            solar_os_gfx_set_font(gfx, compact ? SOLAR_OS_GFX_FONT_BITMAP_8 :
                                   line->style == WEB_LINE_HEADING ?
                                       metrics.bold_font : metrics.regular_font);
             web_draw_text_clipped(gfx,
                                   WEB_MARGIN_X,
-                                  y + metrics.baseline,
+                                  y + (compact ? 7 : metrics.baseline),
                                   line->text,
                                   body_max_chars);
             if (line->link_index >= 0 && line->text[0] != '\0') {
@@ -3156,9 +3272,9 @@ static void web_render(solar_os_context_t *ctx)
                 const size_t chars = len < body_max_chars ? len : body_max_chars;
                 solar_os_gfx_line(gfx,
                                   WEB_MARGIN_X,
-                                  y + metrics.baseline + 2,
+                                  y + (compact ? 9 : metrics.baseline + 2),
                                   WEB_MARGIN_X + (int)chars * metrics.char_width,
-                                  y + metrics.baseline + 2);
+                                  y + (compact ? 9 : metrics.baseline + 2));
             }
         }
         y += line_height;
@@ -3263,8 +3379,9 @@ static void web_apply_mjpeg_layout(web_image_t *image, solar_os_gfx_t *gfx)
     const int screen_height = (int)solar_os_gfx_height(gfx);
     const uint32_t max_width = screen_width > 2 * WEB_MARGIN_X ?
         (uint32_t)(screen_width - 2 * WEB_MARGIN_X) : 1U;
-    const uint32_t max_height = screen_height > WEB_HEADER_HEIGHT + WEB_FOOTER_HEIGHT + 4 ?
-        (uint32_t)(screen_height - WEB_HEADER_HEIGHT - WEB_FOOTER_HEIGHT - 4) : 1U;
+    const int available_height = screen_height - web_header_height(screen_height) -
+        web_footer_height(screen_height) - 4;
+    const uint32_t max_height = available_height > 0 ? (uint32_t)available_height : 1U;
     uint32_t draw_width = image->width;
     uint32_t draw_height = image->height;
     if (draw_width > max_width) {
@@ -3359,25 +3476,33 @@ static void web_history_push_current(void)
 static bool web_history_back(solar_os_context_t *ctx);
 static bool web_history_forward(solar_os_context_t *ctx);
 
-static bool web_stop_mjpeg_for_navigation(void)
+static bool web_stop_worker_for_navigation(void)
 {
     if (web.task == NULL || web.task_done) {
         return true;
     }
-    if (!web.mjpeg_stream) {
-        return false;
-    }
-
+    web.stopping = true;
     web.stop_requested = true;
     web_cancel_request();
     if (!solar_os_task_wait_done(web.task,
                                  &web.task_done,
                                  SOLAR_OS_TASK_STOP_WAIT_MS)) {
-        web_set_status("stream cancel timeout");
+        web_set_status("request cancel timeout");
         return false;
     }
     web.task = NULL;
     return true;
+}
+
+static void web_stop_loading(void)
+{
+    if (!web_request_active() || web.stopping) {
+        return;
+    }
+    web.stopping = true;
+    web.stop_requested = true;
+    web_cancel_request();
+    web_set_status("stopping...");
 }
 
 static esp_err_t web_start_load(solar_os_context_t *ctx, const char *url, bool push_history)
@@ -3388,18 +3513,13 @@ static esp_err_t web_start_load(solar_os_context_t *ctx, const char *url, bool p
         return ESP_ERR_INVALID_ARG;
     }
 
-    solar_os_wifi_status_t wifi;
-    solar_os_wifi_get_status(&wifi);
-    if (!wifi.started || !wifi.connected || !wifi.has_ip) {
-        strlcpy(web.status, "wifi not connected", sizeof(web.status));
-        web.loaded = false;
-        web.loading = false;
-        web.redraw = true;
+    if (!solar_os_network_path_get_preferred(NULL)) {
+        web_set_status("network not connected");
         web_render(ctx);
         return ESP_ERR_INVALID_STATE;
     }
 
-    if (!web_stop_mjpeg_for_navigation()) {
+    if (!web_stop_worker_for_navigation()) {
         return ESP_ERR_INVALID_STATE;
     }
     if (push_history) {
@@ -3412,10 +3532,16 @@ static esp_err_t web_start_load(solar_os_context_t *ctx, const char *url, bool p
 
     strlcpy(web.url, url, sizeof(web.url));
     strlcpy(web.base_url, web.url, sizeof(web.base_url));
-    snprintf(web.status, sizeof(web.status), "GET %s", web.url);
+    snprintf(web.status, sizeof(web.status), "GET %.*s",
+             (int)sizeof(web.status) - 5, web.url);
     web.loading = true;
+    web.stopping = false;
     web.loaded = false;
     web.stop_requested = false;
+    strlcpy(web.address, web.url, sizeof(web.address));
+    web.address_cursor = strlen(web.address);
+    web.address_editing = false;
+    web.address_selected = false;
     web.task_done = false;
     web.redraw = true;
     web_render(ctx);
@@ -3446,6 +3572,23 @@ static esp_err_t web_start_load(solar_os_context_t *ctx, const char *url, bool p
 
 static void web_drain_events(solar_os_context_t *ctx)
 {
+    if (web.stopping) {
+        // The worker owns the document until it acknowledges cancellation.
+        web_discard_pending_mjpeg_frame();
+        if (web.task_done) {
+            web.task = NULL;
+            xQueueReset(web.events);
+            if (!web.mjpeg_stream) {
+                web_reset_document();
+                web.loaded = false;
+            }
+            web.loading = false;
+            web.stopping = false;
+            web.restore_pending = false;
+            web_set_status("stopped");
+        }
+        return;
+    }
     web_drain_mjpeg_frames(ctx);
     if (web.events == NULL) {
         return;
@@ -3464,7 +3607,8 @@ static void web_drain_events(solar_os_context_t *ctx)
             }
             snprintf(web.status,
                      sizeof(web.status),
-                     "error: %s",
+                     "error: %.*s",
+                     (int)sizeof(web.status) - 8,
                      event.message[0] != '\0' ? event.message : "request failed");
             web.redraw = true;
             break;
@@ -3748,10 +3892,150 @@ static bool web_handle_edit_key(uint8_t ch)
     }
 }
 
+static void web_focus_address(void)
+{
+    if (web.editing) {
+        web_finish_edit(false);
+    }
+    web.search.input_active = false;
+    web.address_editing = true;
+    web.address_selected = true;
+    web.address_cursor = strlen(web.address);
+    web_set_status("Enter/Go: open  Esc: cancel");
+}
+
+static void web_open_address(solar_os_context_t *ctx)
+{
+    const char *address = web.address;
+    while (isspace((unsigned char)*address)) {
+        address++;
+    }
+    size_t len = strlen(address);
+    while (len > 0U && isspace((unsigned char)address[len - 1U])) {
+        len--;
+    }
+    if (len == 0U) {
+        web_set_status("enter an address");
+        return;
+    }
+
+    char url[WEB_URL_MAX];
+    const bool has_scheme = strstr(address, "://") != NULL;
+    const char *prefix = has_scheme ? "" : "http://";
+    if (strlen(prefix) + len >= sizeof(url)) {
+        web_set_status("address too long");
+        return;
+    }
+    snprintf(url, sizeof(url), "%s%.*s", prefix, (int)len, address);
+    if (!web_url_supported(url)) {
+        web_set_status("use http:// or https://");
+        return;
+    }
+    (void)web_start_load(ctx, url, true);
+}
+
+static bool web_handle_address_key(solar_os_context_t *ctx, uint8_t ch)
+{
+    if (!web.address_editing) {
+        return false;
+    }
+    size_t len = strlen(web.address);
+    switch (ch) {
+    case SOLAR_OS_KEY_ESCAPE:
+        strlcpy(web.address, web.url, sizeof(web.address));
+        web.address_cursor = strlen(web.address);
+        web.address_editing = false;
+        web.address_selected = false;
+        break;
+    case '\r':
+    case '\n':
+        web_open_address(ctx);
+        break;
+    case 0x01U: // Ctrl+A
+        web.address_selected = true;
+        web.address_cursor = len;
+        break;
+    case 0x15U: // Ctrl+U
+        web.address[0] = '\0';
+        web.address_cursor = 0U;
+        web.address_selected = false;
+        break;
+    case SOLAR_OS_KEY_HOME:
+        web.address_cursor = 0U;
+        web.address_selected = false;
+        break;
+    case SOLAR_OS_KEY_END:
+        web.address_cursor = len;
+        web.address_selected = false;
+        break;
+    case SOLAR_OS_KEY_LEFT:
+        if (web.address_selected) {
+            web.address_cursor = 0U;
+        } else if (web.address_cursor > 0U) {
+            web.address_cursor--;
+        }
+        web.address_selected = false;
+        break;
+    case SOLAR_OS_KEY_RIGHT:
+        if (web.address_selected) {
+            web.address_cursor = len;
+        } else if (web.address_cursor < len) {
+            web.address_cursor++;
+        }
+        web.address_selected = false;
+        break;
+    case '\b':
+    case SOLAR_OS_KEY_DELETE:
+        if (web.address_selected) {
+            web.address[0] = '\0';
+            web.address_cursor = 0U;
+        } else if (ch == '\b' && web.address_cursor > 0U) {
+            memmove(web.address + web.address_cursor - 1U,
+                    web.address + web.address_cursor,
+                    len - web.address_cursor + 1U);
+            web.address_cursor--;
+        } else if (ch == SOLAR_OS_KEY_DELETE && web.address_cursor < len) {
+            memmove(web.address + web.address_cursor,
+                    web.address + web.address_cursor + 1U,
+                    len - web.address_cursor);
+        }
+        web.address_selected = false;
+        break;
+    case '\t':
+        web.address_editing = false;
+        web.address_selected = false;
+        break;
+    default:
+        if (!web_is_printable((char)ch)) {
+            break;
+        }
+        if (web.address_selected) {
+            len = 0U;
+            web.address[0] = '\0';
+            web.address_cursor = 0U;
+            web.address_selected = false;
+        }
+        if (len + 1U >= sizeof(web.address)) {
+            web_set_status("address full");
+            return true;
+        }
+        memmove(web.address + web.address_cursor + 1U,
+                web.address + web.address_cursor,
+                len - web.address_cursor + 1U);
+        web.address[web.address_cursor++] = (char)ch;
+        break;
+    }
+    web.redraw = true;
+    return true;
+}
+
 static bool web_parse_args(solar_os_context_t *ctx, const char **url)
 {
     const int argc = solar_os_context_argc(ctx);
     *url = NULL;
+    if (argc == 1) {
+        return true;
+    }
     if (argc != 2) {
         return false;
     }
@@ -3772,7 +4056,7 @@ static esp_err_t web_start(solar_os_context_t *ctx)
 
     const char *url = NULL;
     if (!web_parse_args(ctx, &url)) {
-        solar_os_context_finish(ctx, 2, "usage: web http://host/");
+        solar_os_context_finish(ctx, 2, "usage: web [URL]");
         return ESP_OK;
     }
 
@@ -3791,7 +4075,12 @@ static esp_err_t web_start(solar_os_context_t *ctx)
         web.pointer_x = (int)solar_os_gfx_width(gfx) / 2;
         web.pointer_y = (int)solar_os_gfx_height(gfx) / 2;
     }
-    (void)web_start_load(ctx, url, false);
+    if (url != NULL) {
+        (void)web_start_load(ctx, url, false);
+    } else {
+        web_focus_address();
+        web_render(ctx);
+    }
     return ESP_OK;
 }
 
@@ -3846,9 +4135,9 @@ static bool web_history_back(solar_os_context_t *ctx)
 
     const web_history_entry_t target = web.back_history[web.back_history_count - 1U];
     const web_history_entry_t current = web_current_history_entry();
-    web.back_history_count--;
-    web_history_push(web.forward_history, &web.forward_history_count, &current);
     if (web_start_load(ctx, target.url, false) == ESP_OK) {
+        web.back_history_count--;
+        web_history_push(web.forward_history, &web.forward_history_count, &current);
         web.restore_pending = true;
         web.restore_scroll = target.scroll;
         web.restore_selected_item = target.selected_item;
@@ -3866,9 +4155,9 @@ static bool web_history_forward(solar_os_context_t *ctx)
     const web_history_entry_t target =
         web.forward_history[web.forward_history_count - 1U];
     const web_history_entry_t current = web_current_history_entry();
-    web.forward_history_count--;
-    web_history_push(web.back_history, &web.back_history_count, &current);
     if (web_start_load(ctx, target.url, false) == ESP_OK) {
+        web.forward_history_count--;
+        web_history_push(web.back_history, &web.back_history_count, &current);
         web.restore_pending = true;
         web.restore_scroll = target.scroll;
         web.restore_selected_item = target.selected_item;
@@ -3878,6 +4167,10 @@ static bool web_history_forward(solar_os_context_t *ctx)
 
 static bool web_reload(solar_os_context_t *ctx)
 {
+    if (web_request_active()) {
+        web_stop_loading();
+        return true;
+    }
     if (web.url[0] == '\0') {
         web_set_status("nothing to reload");
         return true;
@@ -3963,17 +4256,22 @@ static bool web_open_selected(solar_os_context_t *ctx)
 
 static int web_line_at_pointer_y(int pointer_y, int screen_height)
 {
-    if (pointer_y < WEB_HEADER_HEIGHT) {
+    const int header_height = web_header_height(screen_height);
+    const int body_end = screen_height - web_footer_height(screen_height);
+    if (pointer_y < header_height) {
         return -1;
     }
-    int y = WEB_HEADER_HEIGHT;
+    int y = header_height;
     for (int line_index = web.scroll; line_index < (int)web.line_count; line_index++) {
-        const int line_height = web_line_height_at(line_index);
+        const int line_height = web_visible_line_height(line_index, screen_height);
+        if (y + line_height > body_end) {
+            break;
+        }
         if (pointer_y >= y && pointer_y < y + line_height) {
             return line_index;
         }
         y += line_height;
-        if (y >= screen_height - WEB_FOOTER_HEIGHT) {
+        if (y >= body_end) {
             break;
         }
     }
@@ -4004,10 +4302,30 @@ static bool web_pointer_event(solar_os_context_t *ctx,
     if (web.pointer_y >= height) web.pointer_y = height - 1;
 
     int pointed_item = -1;
-    if (web.loaded && web.pointer_y >= WEB_HEADER_HEIGHT &&
-        web.pointer_y < height - WEB_FOOTER_HEIGHT) {
-        pointed_item = web_item_for_line(web_line_at_pointer_y(web.pointer_y, height));
+    if (web.loaded && !web.loading && !web.stopping &&
+        web.pointer_y >= web_header_height(height) &&
+        web.pointer_y < height - web_footer_height(height)) {
+        const int line_index = web_line_at_pointer_y(web.pointer_y, height);
+        pointed_item = web_item_for_line(line_index);
         if (pointed_item >= 0) {
+            const web_line_t *line = &web.lines[line_index];
+            int hit_x = WEB_MARGIN_X;
+            int hit_width = width - 2 * WEB_MARGIN_X;
+            if (line->image_index >= 0 && line->image_index < (int)web.image_count &&
+                web.images[line->image_index].loaded) {
+                hit_width = web.images[line->image_index].draw_width;
+                if (hit_width > width - 2 * WEB_MARGIN_X) {
+                    hit_width = width - 2 * WEB_MARGIN_X;
+                }
+                hit_x = (width - hit_width) / 2;
+            } else if (line->link_index >= 0) {
+                hit_width = (int)strlen(line->text) * web_text_metrics().char_width;
+            }
+            if (web.pointer_x < hit_x || web.pointer_x >= hit_x + hit_width) {
+                pointed_item = -1;
+            }
+        }
+        if (!web.editing && !web.address_editing) {
             web.selected_item = pointed_item;
         }
     }
@@ -4015,18 +4333,65 @@ static bool web_pointer_event(solar_os_context_t *ctx,
     const bool primary_press = pointer->action == SOLAR_OS_INPUT_POINTER_PRESS &&
         (pointer->buttons == 0U ||
          (pointer->buttons & SOLAR_OS_INPUT_POINTER_BUTTON_PRIMARY) != 0U);
-    if (primary_press && !web.loading) {
-        if (web.pointer_y < WEB_HEADER_HEIGHT) {
-            const int button = web.pointer_x / WEB_NAV_BUTTON_SIZE;
-            if (button == 0) {
-                (void)web_history_back(ctx);
-            } else if (button == 1) {
-                (void)web_reload(ctx);
-            } else if (button == 2) {
-                (void)web_history_forward(ctx);
+    if (primary_press && !web.stopping) {
+        if (web.pointer_y < web_header_height(height)) {
+            if (height <= 64) {
+                if (width < 60 || web.pointer_x >= 32) web_focus_address();
+                else if (web.pointer_x < 12) (void)web_history_back(ctx);
+                else if (web.pointer_x < 24) (void)web_history_forward(ctx);
+                else (void)web_reload(ctx);
+                web.redraw = true;
+                return true;
             }
-        } else if (pointed_item >= 0) {
-            (void)web_open_selected(ctx);
+            const web_toolbar_layout_t layout = web_toolbar_layout(width);
+            const int x = web.pointer_x;
+            if (web.pointer_y < WEB_NAV_MARGIN ||
+                web.pointer_y >= WEB_NAV_MARGIN + WEB_NAV_BUTTON_SIZE) {
+                return true;
+            }
+            if (x >= layout.address_x && x < layout.address_x + layout.address_width) {
+                if (!web.address_editing) {
+                    web_focus_address();
+                } else {
+                    const size_t start = web_address_window_start(layout.address_width);
+                    const int offset = x - layout.address_x - 4;
+                    web.address_cursor = start + (size_t)(offset > 0 ?
+                        (offset + WEB_NAV_CHAR_WIDTH / 2) / WEB_NAV_CHAR_WIDTH : 0);
+                    if (web.address_cursor > strlen(web.address)) {
+                        web.address_cursor = strlen(web.address);
+                    }
+                    web.address_selected = false;
+                }
+            } else if (x >= layout.go_x && x < layout.go_x + layout.button_width) {
+                web_open_address(ctx);
+            } else {
+                for (int button = 0; button < 3; button++) {
+                    const int button_x = WEB_NAV_MARGIN +
+                        button * (layout.button_width + WEB_NAV_MARGIN);
+                    if (x < button_x || x >= button_x + layout.button_width) {
+                        continue;
+                    }
+                    if (button == 0 && web.back_history_count > 0U) {
+                        (void)web_history_back(ctx);
+                    } else if (button == 1 && web.forward_history_count > 0U) {
+                        (void)web_history_forward(ctx);
+                    } else if (button == 2) {
+                        (void)web_reload(ctx);
+                    }
+                    break;
+                }
+            }
+        } else {
+            web.address_editing = false;
+            web.address_selected = false;
+            web.search.input_active = false;
+            if (web.editing) {
+                web_finish_edit(false);
+            }
+            if (pointed_item >= 0) {
+                web.selected_item = pointed_item;
+                (void)web_open_selected(ctx);
+            }
         }
     }
     web.redraw = true;
@@ -4131,12 +4496,36 @@ static bool web_event(solar_os_context_t *ctx, const solar_os_event_t *event)
     }
 
     const uint8_t ch = (uint8_t)event->data.ch;
+    if (ch == SOLAR_OS_KEY_APP_EXIT) {
+        solar_os_context_finish(ctx, 0, NULL);
+        return true;
+    }
+    if (ch == 0x0cU) { // Ctrl+L
+        web_focus_address();
+        web_render(ctx);
+        return true;
+    }
+    if (ch == SOLAR_OS_KEY_CTRL_PLUS || ch == SOLAR_OS_KEY_CTRL_MINUS) {
+        (void)web_zoom_page(ctx, ch == SOLAR_OS_KEY_CTRL_PLUS ? 1 : -1);
+        web_render(ctx);
+        return true;
+    }
+    if (web_handle_address_key(ctx, ch)) {
+        web_render(ctx);
+        return true;
+    }
+    if ((web.loading || web.stopping) && (ch == 0x06U || ch == SOLAR_OS_KEY_F3)) {
+        return true;
+    }
     if (web.search.input_active) {
         (void)web_handle_search_input(ch);
         web_render(ctx);
         return true;
     }
     if (ch == 0x06U) {
+        if (web.editing) {
+            web_finish_edit(false);
+        }
         solar_os_text_search_begin_input(&web.search);
         web.redraw = true;
         web_render(ctx);
@@ -4154,11 +4543,15 @@ static bool web_event(solar_os_context_t *ctx, const solar_os_event_t *event)
         return true;
     }
 
-    if (ch == SOLAR_OS_KEY_APP_EXIT || ch == SOLAR_OS_KEY_ESCAPE) {
+    if (ch == SOLAR_OS_KEY_ESCAPE) {
         solar_os_context_finish(ctx, 0, NULL);
         return true;
     }
-    if (web.loading) {
+    if (web.stopping) {
+        return true;
+    }
+    if (web.loading && ch != SOLAR_OS_KEY_LEFT && ch != SOLAR_OS_KEY_RIGHT &&
+        ch != 'b' && ch != 'B' && ch != 'f' && ch != 'F' && ch != 'r' && ch != 'R') {
         return true;
     }
 
@@ -4242,7 +4635,7 @@ const solar_os_app_t solar_os_web_app = {
     .name = "web",
     .summary = "simple web browser",
     .app_class = SOLAR_OS_APP_CLASS_GUI,
-    .flags = SOLAR_OS_APP_FLAG_RESUMABLE,
+    .flags = SOLAR_OS_APP_FLAG_RESUMABLE | SOLAR_OS_APP_FLAG_POINTER_EVENTS,
     .start = web_start,
     .suspend = web_suspend,
     .resume = web_resume,

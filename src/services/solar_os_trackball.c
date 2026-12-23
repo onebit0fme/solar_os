@@ -1,4 +1,5 @@
 #include "solar_os_trackball.h"
+#include "drivers/solar_os_gpio_isr.h"
 
 #include <string.h>
 #include "driver/gpio.h"
@@ -84,8 +85,12 @@ static void clear_device(trackball_t *device)
             (void)gpio_set_intr_type(channel->pin, GPIO_INTR_DISABLE);
             (void)gpio_isr_handler_remove(channel->pin);
         }
-        if (channel->configured)
+        if (channel->configured) {
             (void)gpio_reset_pin(channel->pin);
+#if CONFIG_ESP_SLEEP_GPIO_RESET_WORKAROUND || CONFIG_PM_SLP_DISABLE_GPIO
+            (void)gpio_sleep_sel_en(channel->pin);
+#endif
+        }
     }
     if (device->source)
         solar_os_input_source_close(device->source);
@@ -149,7 +154,7 @@ esp_err_t solar_os_trackball_attach(const char *name, const solar_os_expansion_b
     irq_slots[slot].device = device;
     const uintptr_t token = (uintptr_t)irq_slots[slot].generation << 4;
     portEXIT_CRITICAL(&edge_lock);
-    esp_err_t err = gpio_install_isr_service(0);
+    esp_err_t err = solar_os_gpio_isr_service_ensure();
     if (err == ESP_ERR_INVALID_STATE)
         err = ESP_OK;
     for (size_t i = 0; i < 4U && err == ESP_OK; i++) {
@@ -168,6 +173,13 @@ esp_err_t solar_os_trackball_attach(const char *name, const solar_os_expansion_b
         if (err != ESP_OK)
             break;
         channel->configured = true;
+#if CONFIG_ESP_SLEEP_GPIO_RESET_WORKAROUND || CONFIG_PM_SLP_DISABLE_GPIO
+        /* Disabling the Hall input in light sleep can create GPIO edges
+         * when the pad switches between sleep and active configurations. */
+        err = gpio_sleep_sel_dis(channel->pin);
+        if (err != ESP_OK)
+            break;
+#endif
         err = gpio_isr_handler_add(channel->pin, trackball_edge, (void *)(token | (slot * 4U + i)));
         if (err != ESP_OK)
             break;

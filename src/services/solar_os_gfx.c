@@ -1,15 +1,18 @@
 #include "solar_os_gfx_internal.h"
 
 #include <stdbool.h>
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
 #include "solar_os_display.h"
+#include "solar_os_font_packs.h"
 #include "solar_os_fonts.h"
 #include "solar_os_log.h"
 #include "solar_os_memory.h"
 #include "solar_os_gfx_mono_raster.h"
+#include "solar_os_native_client_ui_utf8.h"
 
 #define GFX_INDEX8_PALETTE_SIZE 256U
 #define GFX_INDEX8_COLOR_COUNT 216U
@@ -50,6 +53,7 @@ static void gfx_mark_index8_all_dirty(solar_os_gfx_t *gfx);
 
 static const uint8_t *gfx_font_data(solar_os_gfx_font_t font)
 {
+    if (font == SOLAR_OS_GFX_FONT_BITMAP_5) return u8g2_font_solar_os_cg_pixel_3x5_tr;
     switch (font) {
     case SOLAR_OS_GFX_FONT_BITMAP_8:
         return u8g2_font_5x8_tf;
@@ -103,22 +107,58 @@ static const uint8_t *gfx_font_data(solar_os_gfx_font_t font)
     }
 }
 
-static const uint8_t *gfx_icon_font_data(solar_os_gfx_icon_size_t size)
+typedef struct {
+    uint16_t offset, bytes;
+    uint8_t last_icon;
+} icon_font_block_t;
+
+typedef struct {
+    const uint8_t *header, *packed;
+    const icon_font_block_t *blocks;
+} icon_font_t;
+
+#include "../../protocol/display_link/include/sdlp_lz4_block.h"
+#include "generated/solar_os_icon_fonts.inc"
+
+#define GFX_ICON_HEADER_BYTES 23U
+#define GFX_ICON_GLYPH_PREFIX (GFX_ICON_HEADER_BYTES + 2U)
+#define GFX_ICON_SCRATCH_BYTES (GFX_ICON_GLYPH_PREFIX + SOLAR_OS_ICON_BLOCK_BYTES + 2U)
+#define GFX_ICON_LOCAL_GLYPH 32U
+
+static const uint8_t *gfx_unpack_icon(const icon_font_t *face, unsigned icon,
+                                     uint8_t scratch[GFX_ICON_SCRATCH_BYTES])
 {
-    switch (size) {
-    case SOLAR_OS_GFX_ICON_SIZE_8:
-        return u8g2_font_open_iconic_all_1x_t;
-    case SOLAR_OS_GFX_ICON_SIZE_16:
-        return u8g2_font_open_iconic_all_2x_t;
-    case SOLAR_OS_GFX_ICON_SIZE_32:
-        return u8g2_font_open_iconic_all_4x_t;
-    case SOLAR_OS_GFX_ICON_SIZE_48:
-        return u8g2_font_open_iconic_all_6x_t;
-    case SOLAR_OS_GFX_ICON_SIZE_64:
-        return u8g2_font_open_iconic_all_8x_t;
-    default:
-        return NULL;
+    const icon_font_block_t *block = face->blocks;
+    unsigned first = 0;
+    while (block->bytes && icon > block->last_icon) {
+        first = block->last_icon + 1U;
+        ++block;
     }
+    if (!block->bytes || block->bytes > SOLAR_OS_ICON_BLOCK_BYTES) return NULL;
+    size_t packed_bytes = block[1].offset - block->offset;
+    const uint8_t *packed = face->packed + block->offset;
+    uint8_t *records = scratch + GFX_ICON_GLYPH_PREFIX;
+    if (packed_bytes == block->bytes) memcpy(records, packed, packed_bytes);
+    else if (!solar_os_lz4_decode_block(records, block->bytes, packed, packed_bytes)) return NULL;
+
+    uint8_t *end = records + block->bytes;
+    for (; first <= icon && records < end; ++first) {
+        size_t bytes = *records++;
+        if (!bytes || bytes > 253 || bytes > (size_t)(end - records)) return NULL;
+        if (first == icon) {
+            /* Preserve the original metrics and glyph bytes. Only the glyph's
+             * local encoding and its lookup offsets change. */
+            uint8_t *font = records - GFX_ICON_GLYPH_PREFIX;
+            memcpy(font, face->header, GFX_ICON_HEADER_BYTES);
+            memset(font + 17, 0, 6);
+            font[GFX_ICON_HEADER_BYTES] = GFX_ICON_LOCAL_GLYPH;
+            font[GFX_ICON_HEADER_BYTES + 1] = bytes + 2U;
+            records[bytes] = records[bytes + 1U] = 0;
+            return font;
+        }
+        records += bytes;
+    }
+    return NULL;
 }
 
 static bool gfx_color_is_gray(solar_os_gfx_color_t color)
@@ -299,10 +339,8 @@ static bool gfx_uses_index8(const solar_os_gfx_t *gfx)
 
 static uint8_t gfx_apply_polarity(const solar_os_gfx_t *gfx, uint8_t white_bit)
 {
-    return gfx != NULL &&
-        (gfx->black_is_one != gfx->palette_inverted) ?
-        (uint8_t)!white_bit :
-        white_bit;
+    return gfx != NULL ? solar_os_display_canvas_mono_bit(gfx->u8g2,
+        gfx->black_is_one, gfx->palette_inverted, white_bit) : white_bit;
 }
 
 static uint8_t gfx_binary_draw_color(const solar_os_gfx_t *gfx, solar_os_gfx_color_t color)
@@ -545,6 +583,7 @@ void solar_os_gfx_prepare_surface(solar_os_gfx_t *gfx)
     if (!solar_os_display_target_name_for_u8g2(
             gfx->u8g2, target_name, sizeof(target_name)) ||
         !solar_os_display_find_target(target_name, &target) ||
+        target.prefer_mono ||
         (target.surface_formats & SOLAR_OS_DISPLAY_FORMAT_INDEX8_BIT) == 0U) {
         return;
     }
@@ -739,6 +778,10 @@ static void gfx_draw_hline_raw_clipped(solar_os_gfx_t *gfx, int x, int y, int wi
         return;
     }
 
+    const solar_os_display_rect_t canvas = solar_os_display_canvas_rect(gfx->u8g2);
+    x += canvas.x;
+    y += canvas.y;
+
     const int display_width = (int)u8g2_GetDisplayWidth(gfx->u8g2);
     const int display_height = (int)u8g2_GetDisplayHeight(gfx->u8g2);
     if (y < 0 || y >= display_height) {
@@ -844,12 +887,29 @@ void solar_os_gfx_set_palette_inverted(solar_os_gfx_t *gfx, bool inverted)
 
 size_t solar_os_gfx_width(const solar_os_gfx_t *gfx)
 {
-    return gfx_ready(gfx) ? u8g2_GetDisplayWidth(gfx->u8g2) : 0;
+    return solar_os_gfx_canvas_bounds(gfx).width;
 }
 
 size_t solar_os_gfx_height(const solar_os_gfx_t *gfx)
 {
-    return gfx_ready(gfx) ? u8g2_GetDisplayHeight(gfx->u8g2) : 0;
+    return solar_os_gfx_canvas_bounds(gfx).height;
+}
+
+solar_os_display_rect_t solar_os_gfx_canvas_bounds(const solar_os_gfx_t *gfx)
+{
+    solar_os_display_rect_t bounds = solar_os_display_canvas_rect(gfx_ready(gfx) ? gfx->u8g2 : NULL);
+    bounds.x = bounds.y = 0;
+    return bounds;
+}
+
+solar_os_display_rect_t solar_os_gfx_panel_bounds(const solar_os_gfx_t *gfx)
+{
+    if (!gfx_ready(gfx)) return (solar_os_display_rect_t){0};
+    const solar_os_display_rect_t canvas = solar_os_display_canvas_rect(gfx->u8g2);
+    const solar_os_display_geometry_t *g = solar_os_display_geometry_for(gfx->u8g2);
+    return (solar_os_display_rect_t){-canvas.x, -canvas.y,
+        g ? g->panel.width : u8g2_GetDisplayWidth(gfx->u8g2),
+        g ? g->panel.height : u8g2_GetDisplayHeight(gfx->u8g2)};
 }
 
 bool solar_os_gfx_dimensions(const solar_os_gfx_t *gfx, uint16_t *width, uint16_t *height)
@@ -857,16 +917,9 @@ bool solar_os_gfx_dimensions(const solar_os_gfx_t *gfx, uint16_t *width, uint16_
     if (width == NULL || height == NULL) return false;
     *width = *height = 0;
     if (!gfx_ready(gfx)) return false;
-    char name[SOLAR_OS_DISPLAY_TARGET_NAME_MAX];
-    solar_os_display_target_t target;
-    if (solar_os_gfx_display_target_name(gfx, name, sizeof(name)) &&
-        solar_os_display_find_target(name, &target)) {
-        *width = target.width;
-        *height = target.height;
-    } else {
-        *width = u8g2_GetDisplayWidth(gfx->u8g2);
-        *height = u8g2_GetDisplayHeight(gfx->u8g2);
-    }
+    const solar_os_display_rect_t canvas = solar_os_gfx_canvas_bounds(gfx);
+    *width = canvas.width;
+    *height = canvas.height;
     return *width != 0 && *height != 0;
 }
 
@@ -939,6 +992,83 @@ solar_os_gfx_font_t solar_os_gfx_font(const solar_os_gfx_t *gfx)
     return gfx != NULL ? gfx->font : SOLAR_OS_GFX_FONT_MONO;
 }
 
+/* Text that the current face lacks glyphs for (Cyrillic and so on) is drawn
+ * glyph by glyph, taking those from a loaded font pack. Text the face covers,
+ * or that no pack can complete, takes the plain U8g2 path. */
+static bool gfx_text_needs_pack(solar_os_gfx_t *gfx, const char *text)
+{
+    if (solar_os_font_pack_count() == 0) {
+        return false;
+    }
+    const uint8_t *base = gfx_font_data(gfx->font);
+    solar_os_font_face_ref_t ref = {0};
+    for (const char *p = text; ; ) {
+        const uint32_t codepoint = solar_os_utf8_next(&p);
+        if (codepoint == 0) {
+            return false;
+        }
+        if (codepoint > 0xffU && codepoint <= 0xffffU &&
+            !u8g2_IsGlyph(gfx->u8g2, (uint16_t)codepoint) &&
+            solar_os_font_fallback(base, codepoint, &ref)) {
+            solar_os_font_face_release(&ref);
+            return true;
+        }
+    }
+}
+
+static uint16_t gfx_select_glyph(solar_os_gfx_t *gfx, const uint8_t *base,
+                                 uint32_t codepoint, solar_os_font_face_ref_t *ref)
+{
+    const uint16_t glyph = codepoint > 0xffffU ? 0xfffdU : (uint16_t)codepoint;
+    u8g2_SetFont(gfx->u8g2, base);
+    if (ref->face) solar_os_font_face_release(ref);
+    if (glyph > 0xffU && !u8g2_IsGlyph(gfx->u8g2, glyph) &&
+        solar_os_font_fallback(base, glyph, ref)) u8g2_SetFont(gfx->u8g2, ref->face);
+    return glyph;
+}
+
+static int gfx_utf8_walk(solar_os_gfx_t *gfx,
+                         int x,
+                         int baseline_y,
+                         const char *text,
+                         bool draw)
+{
+    const uint8_t *base = gfx_font_data(gfx->font);
+    solar_os_font_face_ref_t ref = {0};
+    int advance = 0;
+    for (const char *p = text; ; ) {
+        const uint32_t codepoint = solar_os_utf8_next(&p);
+        if (codepoint == 0) {
+            break;
+        }
+        const uint16_t glyph = gfx_select_glyph(gfx, base, codepoint, &ref);
+        if (draw) {
+            advance += (int)u8g2_DrawGlyph(gfx->u8g2, (u8g2_uint_t)(x + advance),
+                                           (u8g2_uint_t)baseline_y, glyph);
+        } else {
+            advance += (int)u8g2_GetGlyphWidth(gfx->u8g2, glyph);
+        }
+    }
+    u8g2_SetFont(gfx->u8g2, base);
+    if (ref.face) solar_os_font_face_release(&ref);
+    return advance;
+}
+
+static int gfx_utf8_width(solar_os_gfx_t *gfx, const char *text)
+{
+    return gfx_text_needs_pack(gfx, text) ? gfx_utf8_walk(gfx, 0, 0, text, false)
+                                          : (int)u8g2_GetUTF8Width(gfx->u8g2, text);
+}
+
+static void gfx_draw_utf8(solar_os_gfx_t *gfx, int x, int baseline_y, const char *text)
+{
+    if (gfx_text_needs_pack(gfx, text)) {
+        (void)gfx_utf8_walk(gfx, x, baseline_y, text, true);
+    } else {
+        u8g2_DrawUTF8(gfx->u8g2, (u8g2_uint_t)x, (u8g2_uint_t)baseline_y, text);
+    }
+}
+
 size_t solar_os_gfx_text_width(solar_os_gfx_t *gfx, const char *text)
 {
     if (!gfx_ready(gfx) || text == NULL) {
@@ -946,7 +1076,96 @@ size_t solar_os_gfx_text_width(solar_os_gfx_t *gfx, const char *text)
     }
 
     gfx_apply_draw_state(gfx);
-    return (size_t)u8g2_GetUTF8Width(gfx->u8g2, text);
+    return (size_t)gfx_utf8_width(gfx, text);
+}
+
+typedef struct {
+    size_t bytes;
+    int64_t advance, left, right;
+    int ascent, descent;
+} gfx_text_span_metrics_t;
+
+/* Text reference heights only account for A and g, which may be absent from
+ * a font pack. Use the full face bounds when copying the rendered pixels. */
+static void gfx_include_font_height(gfx_text_span_metrics_t *run, const u8g2_t *u8g2)
+{
+    const int descent = u8g2->font_info.y_offset;
+    const int ascent = u8g2_GetMaxCharHeight(u8g2) + descent;
+    if (ascent > run->ascent) run->ascent = ascent;
+    if (descent < run->descent) run->descent = descent;
+}
+
+/* Measure and optionally draw a bounded run with exactly the same face choice.
+ * Keep a wide pen: U8g2's 16-bit coordinate must never wrap long text back onto
+ * the display. Font metrics include fallback faces and overhanging glyphs. */
+static gfx_text_span_metrics_t gfx_text_span_walk(solar_os_gfx_t *gfx,
+    const char *text, size_t length, size_t max_pixels, bool draw, int64_t x, int64_t y,
+    int64_t minimum_advance)
+{
+    gfx_text_span_metrics_t run = {0};
+    const uint8_t *base = gfx_font_data(gfx->font);
+    solar_os_font_face_ref_t ref = {0};
+    while (run.bytes < length) {
+        uint32_t codepoint;
+        const size_t bytes = solar_os_ui_utf8_decode_n(text + run.bytes, length - run.bytes, &codepoint);
+        if (!bytes) break;
+        const uint16_t glyph = gfx_select_glyph(gfx, base, codepoint, &ref);
+        gfx->u8g2->font_decode.glyph_width = 0;
+        gfx->u8g2->glyph_x_offset = 0;
+        const int delta = u8g2_GetGlyphWidth(gfx->u8g2, glyph);
+        if (run.advance > INT64_MAX - 512 || run.advance < INT64_MIN + 512) break;
+        const int64_t next = run.advance + delta;
+        const int64_t left = run.advance + gfx->u8g2->glyph_x_offset;
+        const int64_t right = left + gfx->u8g2->font_decode.glyph_width;
+        if ((next > 0 && (uint64_t)next > max_pixels) ||
+            (right > 0 && (uint64_t)right > max_pixels)) break;
+        if (left < run.left) run.left = left;
+        if (right > run.right) run.right = right;
+        gfx_include_font_height(&run, gfx->u8g2);
+        if (draw && run.advance >= INT16_MIN - x && run.advance <= INT16_MAX - x &&
+            y >= INT16_MIN && y <= INT16_MAX)
+            u8g2_DrawGlyph(gfx->u8g2, (u8g2_uint_t)(x + run.advance), (u8g2_uint_t)y, glyph);
+        run.advance = next;
+        run.bytes += bytes;
+        if (minimum_advance > 0 && run.advance >= minimum_advance) break;
+    }
+    u8g2_SetFont(gfx->u8g2, base);
+    if (ref.face) solar_os_font_face_release(&ref);
+    return run;
+}
+
+size_t solar_os_gfx_text_advance(solar_os_gfx_t *gfx, const char *text, size_t length)
+{
+    if (!gfx_ready(gfx) || !text) return 0;
+    gfx_apply_draw_state(gfx);
+    const gfx_text_span_metrics_t run = gfx_text_span_walk(gfx, text, length, SIZE_MAX, false, 0, 0, 0);
+    return run.advance > 0 ? (size_t)run.advance : 0;
+}
+
+size_t solar_os_gfx_text_fit(solar_os_gfx_t *gfx, const char *text, size_t length,
+                             size_t max_pixels, size_t *advance)
+{
+    if (advance) *advance = 0;
+    if (!gfx_ready(gfx) || !text) return 0;
+    gfx_apply_draw_state(gfx);
+    const gfx_text_span_metrics_t run = gfx_text_span_walk(gfx, text, length, max_pixels, false, 0, 0, 0);
+    if (advance && run.advance > 0) *advance = (size_t)run.advance;
+    return run.bytes;
+}
+
+size_t solar_os_gfx_text_tail(solar_os_gfx_t *gfx, const char *text, size_t length,
+                              size_t max_pixels, size_t *advance)
+{
+    if (advance) *advance = 0;
+    if (!gfx_ready(gfx) || !text) return 0;
+    gfx_apply_draw_state(gfx);
+    const gfx_text_span_metrics_t run = gfx_text_span_walk(gfx, text, length, SIZE_MAX, false, 0, 0, 0);
+    gfx_text_span_metrics_t skipped = {0};
+    if (run.advance > 0 && (uint64_t)run.advance > max_pixels)
+        skipped = gfx_text_span_walk(gfx, text, run.bytes, SIZE_MAX, false, 0, 0,
+            run.advance - (int64_t)max_pixels);
+    if (advance && run.advance > skipped.advance) *advance = (size_t)(run.advance - skipped.advance);
+    return skipped.bytes;
 }
 
 void solar_os_gfx_set_line_style(solar_os_gfx_t *gfx, solar_os_gfx_line_style_t style)
@@ -989,8 +1208,9 @@ void solar_os_gfx_clear(solar_os_gfx_t *gfx, solar_os_gfx_color_t color)
         gfx_mark_dirty(gfx);
         return;
     }
-    for (int y = 0; y < (int)u8g2_GetDisplayHeight(gfx->u8g2); y++) {
-        gfx_draw_hline_shade_clipped(gfx, 0, y, (int)u8g2_GetDisplayWidth(gfx->u8g2));
+    const solar_os_display_rect_t panel = solar_os_gfx_panel_bounds(gfx);
+    for (int y = panel.y; y < panel.y + panel.height; y++) {
+        gfx_draw_hline_shade_clipped(gfx, panel.x, y, panel.width);
     }
     gfx->color = previous_color;
     gfx_mark_dirty(gfx);
@@ -1072,9 +1292,10 @@ void solar_os_gfx_rect(solar_os_gfx_t *gfx, int x, int y, int width, int height)
         }
     } else {
         gfx_apply_draw_state(gfx);
+        const solar_os_display_rect_t canvas = solar_os_display_canvas_rect(gfx->u8g2);
         u8g2_DrawFrame(gfx->u8g2,
-                       (u8g2_uint_t)x,
-                       (u8g2_uint_t)y,
+                       (u8g2_uint_t)(x + canvas.x),
+                       (u8g2_uint_t)(y + canvas.y),
                        (u8g2_uint_t)width,
                        (u8g2_uint_t)height);
     }
@@ -1126,7 +1347,11 @@ void solar_os_gfx_fill_polygon(solar_os_gfx_t *gfx,
                 continue;
             }
 
-            const int x = p0.x + ((y - p0.y) * (p1.x - p0.x)) / (p1.y - p0.y);
+            /* Even signed 16-bit vertices can overflow a 32-bit cross product
+             * when a large polygon is clipped to a small display. */
+            const int64_t delta_x = (int64_t)p1.x - p0.x;
+            const int64_t delta_y = (int64_t)p1.y - p0.y;
+            const int x = (int)((int64_t)p0.x + (((int64_t)y - p0.y) * delta_x) / delta_y);
             intersections[intersection_count++] = x;
         }
 
@@ -1210,21 +1435,31 @@ static bool gfx_u8g2_mask_pixel(const solar_os_gfx_t *gfx, int x, int y)
             (uint8_t)(1U << (native_y & 7))) != 0;
 }
 
-void solar_os_gfx_text(solar_os_gfx_t *gfx, int x, int baseline_y, const char *text)
+static void gfx_render_text(solar_os_gfx_t *gfx, int x, int baseline_y,
+                             const char *text, size_t length, bool bounded)
 {
     if (!gfx_ready(gfx) || text == NULL) {
         return;
     }
 
     gfx_apply_draw_state(gfx);
+    const solar_os_display_rect_t canvas = solar_os_display_canvas_rect(gfx->u8g2);
+    const int64_t origin_x = (int64_t)x + canvas.x;
+    const int64_t origin_y = (int64_t)baseline_y + canvas.y;
     if (gfx_uses_index8(gfx)) {
-        const int text_width = (int)u8g2_GetUTF8Width(gfx->u8g2, text);
-        const int ascent = (int)u8g2_GetAscent(gfx->u8g2);
-        const int descent = (int)u8g2_GetDescent(gfx->u8g2);
-        int x0 = x - 2;
-        int y0 = baseline_y - ascent - 1;
-        int x1 = x + text_width + 2;
-        int y1 = baseline_y - descent + 1;
+        const bool measure_glyphs = bounded || gfx_text_needs_pack(gfx, text);
+        gfx_text_span_metrics_t run = {0};
+        if (measure_glyphs) {
+            if (!bounded) length = strlen(text);
+            run = gfx_text_span_walk(gfx, text, length, SIZE_MAX, false, 0, 0, 0);
+        } else {
+            run.right = u8g2_GetUTF8Width(gfx->u8g2, text);
+            gfx_include_font_height(&run, gfx->u8g2);
+        }
+        int64_t x0 = origin_x + run.left - 2;
+        int64_t y0 = origin_y - run.ascent - 1;
+        int64_t x1 = origin_x + run.right + 2;
+        int64_t y1 = origin_y - run.descent + 1;
         if (x0 < 0) x0 = 0;
         if (y0 < 0) y0 = 0;
         if (x1 > (int)gfx->index8->surface.width) x1 = gfx->index8->surface.width;
@@ -1234,8 +1469,11 @@ void solar_os_gfx_text(solar_os_gfx_t *gfx, int x, int baseline_y, const char *t
             u8g2_DrawBox(gfx->u8g2, (u8g2_uint_t)x0, (u8g2_uint_t)y0,
                          (u8g2_uint_t)(x1 - x0), (u8g2_uint_t)(y1 - y0));
             u8g2_SetDrawColor(gfx->u8g2, 1);
-            u8g2_DrawUTF8(gfx->u8g2, (u8g2_uint_t)x,
-                          (u8g2_uint_t)baseline_y, text);
+            if (measure_glyphs) {
+                gfx_text_span_walk(gfx, text, length, SIZE_MAX, true, origin_x, origin_y, 0);
+            } else {
+                u8g2_DrawUTF8(gfx->u8g2, (u8g2_uint_t)origin_x, (u8g2_uint_t)origin_y, text);
+            }
             for (int row = y0; row < y1; row++) {
                 for (int column = x0; column < x1; column++) {
                     if (gfx_u8g2_mask_pixel(gfx, column, row)) {
@@ -1248,26 +1486,25 @@ void solar_os_gfx_text(solar_os_gfx_t *gfx, int x, int baseline_y, const char *t
             gfx_mark_index8_dirty_rect(gfx, x0, y0, x1 - x0, y1 - y0);
         }
     } else {
-        u8g2_DrawUTF8(gfx->u8g2, (u8g2_uint_t)x, (u8g2_uint_t)baseline_y, text);
+        if (bounded) gfx_text_span_walk(gfx, text, length, SIZE_MAX, true, origin_x, origin_y, 0);
+        else gfx_draw_utf8(gfx, (int)origin_x, (int)origin_y, text);
     }
     gfx_mark_dirty(gfx);
 }
 
-void solar_os_gfx_icon(solar_os_gfx_t *gfx,
-                       int x,
-                       int y,
-                       solar_os_gfx_icon_t icon,
-                       solar_os_gfx_icon_size_t size)
-{
-    const uint8_t *font = gfx_icon_font_data(size);
-    if (!gfx_ready(gfx) || font == NULL ||
-        (unsigned)icon >= SOLAR_OS_GFX_ICON_COUNT) {
-        return;
-    }
+void solar_os_gfx_text(solar_os_gfx_t *gfx, int x, int baseline_y, const char *text)
+{ gfx_render_text(gfx, x, baseline_y, text, 0, false); }
 
-    const int pixels = (int)size;
-    const uint16_t encoding =
-        (uint16_t)(GFX_OPEN_ICONIC_FIRST_ENCODING + (unsigned)icon);
+void solar_os_gfx_text_span(solar_os_gfx_t *gfx, int x, int baseline_y,
+                            const char *text, size_t length)
+{ gfx_render_text(gfx, x, baseline_y, text, length, true); }
+
+static void gfx_draw_icon(solar_os_gfx_t *gfx, int x, int y, int pixels,
+                          const uint8_t *font, uint16_t encoding)
+{
+    const solar_os_display_rect_t canvas = solar_os_display_canvas_rect(gfx->u8g2);
+    x += canvas.x;
+    y += canvas.y;
 
     gfx_apply_draw_state(gfx);
     u8g2_SetFont(gfx->u8g2, font);
@@ -1305,6 +1542,37 @@ void solar_os_gfx_icon(solar_os_gfx_t *gfx,
         u8g2_DrawGlyph(gfx->u8g2, (u8g2_uint_t)x, (u8g2_uint_t)y, encoding);
     }
     gfx_mark_dirty(gfx);
+}
+
+/* Small icons take their original path without a scratch allocation. */
+static __attribute__((noinline)) void gfx_draw_large_icon(solar_os_gfx_t *gfx, int x, int y,
+                                                          unsigned icon, unsigned size)
+{
+    uint8_t scratch[GFX_ICON_SCRATCH_BYTES];
+    const uint8_t *font = gfx_unpack_icon(&large_icon_fonts[size / 16 - 2], icon, scratch);
+    if (!font) return;
+    gfx_draw_icon(gfx, x, y, size, font, GFX_ICON_LOCAL_GLYPH);
+    u8g2_SetFont(gfx->u8g2, gfx_font_data(gfx->font));
+    u8g2_SetFontPosBaseline(gfx->u8g2);
+}
+
+void solar_os_gfx_icon(solar_os_gfx_t *gfx, int x, int y, solar_os_gfx_icon_t icon,
+                       solar_os_gfx_icon_size_t size)
+{
+    if (!gfx_ready(gfx) || (unsigned)icon >= SOLAR_OS_GFX_ICON_COUNT) return;
+    switch (size) {
+    case SOLAR_OS_GFX_ICON_SIZE_8:
+    case SOLAR_OS_GFX_ICON_SIZE_16:
+        gfx_draw_icon(gfx, x, y, size, size == SOLAR_OS_GFX_ICON_SIZE_8 ?
+            u8g2_font_open_iconic_all_1x_t : u8g2_font_open_iconic_all_2x_t,
+            GFX_OPEN_ICONIC_FIRST_ENCODING + (unsigned)icon);
+        break;
+    case SOLAR_OS_GFX_ICON_SIZE_32:
+    case SOLAR_OS_GFX_ICON_SIZE_48:
+    case SOLAR_OS_GFX_ICON_SIZE_64:
+        gfx_draw_large_icon(gfx, x, y, (unsigned)icon, (unsigned)size);
+        break;
+    }
 }
 
 void solar_os_gfx_bitmap(solar_os_gfx_t *gfx,
@@ -1349,9 +1617,10 @@ void solar_os_gfx_bitmap(solar_os_gfx_t *gfx,
         }
     } else {
         gfx_apply_draw_state(gfx);
+        const solar_os_display_rect_t canvas = solar_os_display_canvas_rect(gfx->u8g2);
         u8g2_DrawXBM(gfx->u8g2,
-                     (u8g2_uint_t)x,
-                     (u8g2_uint_t)y,
+                     (u8g2_uint_t)(x + canvas.x),
+                     (u8g2_uint_t)(y + canvas.y),
                      (u8g2_uint_t)width,
                      (u8g2_uint_t)height,
                      bitmap);
@@ -1387,6 +1656,9 @@ void solar_os_gfx_bitmap_2bpp_scaled(solar_os_gfx_t *gfx,
     }
 
     uint8_t indices[4] = {0};
+    const solar_os_display_rect_t canvas = solar_os_display_canvas_rect(gfx->u8g2);
+    x += canvas.x;
+    y += canvas.y;
     if (gfx_uses_index8(gfx)) {
         for (size_t index = 0; index < 4; index++) {
             indices[index] = gfx_index8_for_color(palette[index]);
@@ -1394,12 +1666,12 @@ void solar_os_gfx_bitmap_2bpp_scaled(solar_os_gfx_t *gfx,
     }
     for (int row = 0; row < height; row++) {
         const int target_y = y + row;
-        if (target_y < 0 || target_y >= (int)solar_os_gfx_height(gfx)) {
+        if (target_y < 0 || target_y >= (int)u8g2_GetDisplayHeight(gfx->u8g2)) {
             continue;
         }
         for (int column = 0; column < width; column++) {
             const int target_x = x + column;
-            if (target_x < 0 || target_x >= (int)solar_os_gfx_width(gfx)) {
+            if (target_x < 0 || target_x >= (int)u8g2_GetDisplayWidth(gfx->u8g2)) {
                 continue;
             }
             const size_t pixel = ((size_t)row * source_height / height) * source_width +
@@ -1550,6 +1822,9 @@ esp_err_t solar_os_gfx_blit_raster(solar_os_gfx_t *gfx,
         return ESP_ERR_INVALID_ARG;
     }
 
+    const solar_os_display_rect_t canvas = solar_os_display_canvas_rect(gfx->u8g2);
+    x += canvas.x;
+    y += canvas.y;
     int64_t x0 = x;
     int64_t y0 = y;
     int64_t x1 = (int64_t)x + width;
@@ -1558,16 +1833,18 @@ esp_err_t solar_os_gfx_blit_raster(solar_os_gfx_t *gfx,
         if (clip->width <= 0 || clip->height <= 0) {
             return ESP_ERR_INVALID_ARG;
         }
-        const int64_t clip_x1 = (int64_t)clip->x + clip->width;
-        const int64_t clip_y1 = (int64_t)clip->y + clip->height;
-        if (x0 < clip->x) x0 = clip->x;
-        if (y0 < clip->y) y0 = clip->y;
+        const int64_t clip_x = (int64_t)clip->x + canvas.x;
+        const int64_t clip_y = (int64_t)clip->y + canvas.y;
+        const int64_t clip_x1 = clip_x + clip->width;
+        const int64_t clip_y1 = clip_y + clip->height;
+        if (x0 < clip_x) x0 = clip_x;
+        if (y0 < clip_y) y0 = clip_y;
         if (x1 > clip_x1) x1 = clip_x1;
         if (y1 > clip_y1) y1 = clip_y1;
     }
 
-    const int display_width = (int)solar_os_gfx_width(gfx);
-    const int display_height = (int)solar_os_gfx_height(gfx);
+    const int display_width = (int)u8g2_GetDisplayWidth(gfx->u8g2);
+    const int display_height = (int)u8g2_GetDisplayHeight(gfx->u8g2);
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > display_width) x1 = display_width;
@@ -1588,7 +1865,7 @@ esp_err_t solar_os_gfx_blit_raster(solar_os_gfx_t *gfx,
             &mono_target.surface, raster->pixels, raster->stride,
             raster->format == SOLAR_OS_GFX_RASTER_GRAY8 ? 1U : 3U,
             x, y, (int)x0, (int)y0, (int)x1, (int)y1,
-            gfx->black_is_one != gfx->palette_inverted);
+            gfx_apply_polarity(gfx, 0) != 0U);
         gfx_mark_dirty(gfx);
         return ESP_OK;
     }
@@ -1638,7 +1915,11 @@ esp_err_t solar_os_gfx_present_mono_xbm(solar_os_gfx_t *gfx,
                                         int height,
                                         size_t stride)
 {
-    if (!gfx_ready(gfx) ||
+    if (!gfx_ready(gfx)) return ESP_ERR_INVALID_ARG;
+    const solar_os_display_rect_t canvas = solar_os_display_canvas_rect(gfx->u8g2);
+    x += canvas.x;
+    y += canvas.y;
+    if (
         bitmap == NULL ||
         x < 0 ||
         y < 0 ||
@@ -1660,7 +1941,7 @@ esp_err_t solar_os_gfx_present_mono_xbm(solar_os_gfx_t *gfx,
         (uint16_t)width,
         (uint16_t)height,
         (uint16_t)stride,
-        gfx->palette_inverted);
+        gfx_apply_polarity(gfx, 0) != gfx->black_is_one);
     if (ret == ESP_OK) {
         gfx->dirty = false;
     }
@@ -1682,10 +1963,26 @@ esp_err_t solar_os_gfx_present_frame(
     solar_os_gfx_t *gfx,
     const solar_os_display_raster_t *frame)
 {
-    if (!gfx_ready(gfx)) {
+    if (!frame) return ESP_ERR_INVALID_STATE;
+    return solar_os_gfx_present_frame_at(gfx, frame, frame->x, frame->y);
+}
+
+esp_err_t solar_os_gfx_present_frame_at(
+    solar_os_gfx_t *gfx,
+    const solar_os_display_raster_t *frame,
+    int x, int y)
+{
+    if (!gfx_ready(gfx) || !frame) {
         return ESP_ERR_INVALID_STATE;
     }
-    const esp_err_t ret = solar_os_display_present_frame(gfx->u8g2, frame);
+    const solar_os_display_rect_t canvas = solar_os_display_canvas_rect(gfx->u8g2);
+    solar_os_display_raster_t physical = *frame;
+    const int64_t panel_x = (int64_t)x + canvas.x, panel_y = (int64_t)y + canvas.y;
+    if (panel_x < 0 || panel_y < 0 || panel_x > UINT16_MAX || panel_y > UINT16_MAX)
+        return ESP_ERR_INVALID_ARG;
+    physical.x = panel_x;
+    physical.y = panel_y;
+    const esp_err_t ret = solar_os_display_present_frame(gfx->u8g2, &physical);
     if (ret == ESP_OK) {
         gfx->dirty = false;
     }
@@ -1697,7 +1994,8 @@ bool solar_os_gfx_needs_present(const solar_os_gfx_t *gfx)
     return gfx != NULL && gfx->dirty;
 }
 
-void solar_os_gfx_present(solar_os_gfx_t *gfx)
+void solar_os_gfx_present_regions(solar_os_gfx_t *gfx,
+    const solar_os_display_rect_t *areas, size_t count)
 {
     if (!gfx_ready(gfx)) {
         return;
@@ -1712,6 +2010,12 @@ void solar_os_gfx_present(solar_os_gfx_t *gfx)
         }
         return;
     }
-    solar_os_display_present(gfx->u8g2, SOLAR_OS_DISPLAY_PRESENT_GRAPHICS);
+    solar_os_display_present_regions(
+        gfx->u8g2, SOLAR_OS_DISPLAY_PRESENT_GRAPHICS, areas, count);
     gfx->dirty = false;
+}
+
+void solar_os_gfx_present(solar_os_gfx_t *gfx)
+{
+    solar_os_gfx_present_regions(gfx, NULL, 0);
 }

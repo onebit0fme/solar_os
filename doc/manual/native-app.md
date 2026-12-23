@@ -18,9 +18,10 @@ before registering. Ordinary module pointers remain fixed. See
 
 Native foreground apps are trusted ESP32-S3 modules. They use the same sessions,
 display ownership, keyboard shortcuts and cold-state lifecycle as built-in apps.
-Emulators such as [Apple II Plus](app.apple2.md), [Game Boy](app.gameboy.md)
-and [amiga](app.amiga.md)
-are foreground apps. Their CPU cores and guest state belong to their modules.
+Emulators such as [Apple II Plus](app.apple2.md), [Commodore 64](app.c64.md),
+[Game Boy](app.gameboy.md), [amiga](app.amiga.md) and [Uxn](app.uxn.md) are
+foreground apps.
+Their CPU cores and guest state belong to their modules.
 
 ## Quick reference
 
@@ -49,12 +50,22 @@ when `session create` launches an app on a display from a port shell. Apps
 that declare file extensions also receive the shell's normal file and directory
 Tab completion for their arguments.
 
+`SOLAR_OS_NATIVE_APP_CONSOLE` lets a TUI worker use the display or port shell.
+Text written through the native host appears in the session. A console worker
+can acquire its display surface through `foreground.console_gfx_acquire` and
+use the `gfx` table on the worker task. When available, poll
+`foreground.console_gfx_take_redraw` and repaint the full surface when it
+returns true. The display can request a repaint when an overlay closes.
+Release the surface before switching back to text. A port session has no
+foreground graphics surface.
+
 Discovery reads ELF headers, dynamic symbols and the foreground manifest without
 loading the whole app into memory. Launch validates the complete ELF and checks
 that its manifest matches the session's admitted resource declaration.
 
 Installed foreground apps appear in app discovery. An installed foreground app
-with a built-in app's ID takes precedence while installed. Each app can own one
+normally takes precedence when it shares a built-in app's ID. Firmware that
+includes the full Lua runtime uses that runtime for the `lua` command. Each app can own one
 session. Different external apps can remain loaded in suspended sessions.
 Installing or removing a running or suspended foreground app is refused.
 Resource declaration changes to an app already discovered require a restart.
@@ -65,6 +76,38 @@ Changes made through direct file APIs may take up to 30 seconds to appear.
 
 The package catalog has application, job, driver and
 [library](native-library.md) categories.
+
+## Storage for synchronous native commands
+
+Synchronous native commands launched with `load` or by installed app name
+can request `get_service("storage", 1, sizeof(solar_os_native_storage_api_v1_t))`.
+The table is declared in `solar_os_native_storage_abi.h`. Check for a null
+result on firmware without this service.
+
+Pass the returned `context` to each method. `resolve_path` captures the
+launching shell's working directory; a null path returns that directory.
+`file_size`, `read_file` and `replace_file` require resolved absolute paths.
+Reads accept offsets up to 2 GiB minus one and at most 64 KiB per call;
+replacement accepts at most 2 MiB. Paths must fit in 160 bytes including
+the terminator. `replace_file` syncs a staging file and uses backup/restore
+to preserve the previous output on ordinary filesystem errors. It reserves
+`.native.tmp` and `.native.bak` siblings. An existing staging file refuses
+replacement. This does not guarantee atomic visibility or power-loss recovery.
+
+The appended `directory_entry`, `make_directories` and `remove_path` methods
+support directory traversal and output cleanup. Request the full table to use
+them; older firmware supports the prefix `SOLAR_OS_NATIVE_STORAGE_BASE_SIZE`.
+`directory_entry` returns one entry in filesystem order and indicates whether
+more follow. `remove_path` removes one file or empty directory and remains
+available after cancellation so a caller can clean up its own unfinished files.
+
+Poll `stop_requested(context)` during long operations. It latches Ctrl+C,
+Ctrl+] and shell shutdown requests from the launching display or port shell.
+The service table and context live until the command's native entry returns.
+Joined workers may use them while the entry waits; stop and join those
+workers before returning. Resident libraries must not cache these pointers
+for subsequent calls. Foreground lifecycle apps use their foreground storage
+methods instead.
 
 ## Developer reference: resource declaration
 
@@ -148,6 +191,14 @@ unspecified. Each submitted buffer remains readable until the next exchange;
 do not write to it. Never free these buffers or mix this path with `present`.
 The writing buffer survives suspension, and the host restores the latest frame
 on resume. All host-owned buffers are released when the worker exits.
+
+For a monochrome source, check for the appended
+`video_open_mono1(width, height, fps)` method. Rows use `(width + 7) / 8` bytes,
+with the least significant bit first and one meaning black. `present`,
+`video_acquire`, and `video_exchange` then use that packed size. This avoids
+expanding a monochrome guest screen to INDEX8 and saves seven eighths of each
+host-owned frame buffer. Older hosts may omit this method; check `struct_size`
+and fall back to indexed video when unavailable or unsupported by the target.
 
 Use `cooperate` at regular CPU-work checkpoints. The host coalesces these
 requests while allowing periodic idle-task work. Use `sleep_ms` for timed waits,

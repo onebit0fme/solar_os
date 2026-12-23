@@ -179,16 +179,6 @@ static void display_deinit(solar_os_board_display_t *display)
     }
 }
 
-static esp_err_t display_set_colors(solar_os_board_display_t *display,
-                                    uint32_t foreground,
-                                    uint32_t background)
-{
-    (void)display;
-    (void)foreground;
-    (void)background;
-    return ESP_OK;
-}
-
 static const char *display_controller_mode(const solar_os_board_display_t *display)
 {
     return display != NULL ? epd_ssd1685_controller_mode(display->driver) : NULL;
@@ -254,7 +244,6 @@ static const solar_os_board_display_ops_t display_ops = {
     .runtime_ready = display_runtime_ready,
     .resume = display_resume,
     .deinit = display_deinit,
-    .set_colors = display_set_colors,
     .controller_mode = display_controller_mode,
     .controller_mode_values = display_controller_mode_values,
     .set_controller_mode = display_set_controller_mode,
@@ -290,6 +279,7 @@ static esp_err_t register_auxiliary(solar_os_ssd1685_device_t *device)
     target.width = u8g2_GetDisplayWidth(device->display.u8g2);
     target.height = u8g2_GetDisplayHeight(device->display.u8g2);
     target.ready = true;
+    target.epaper = true;
     target.u8g2 = device->display.u8g2;
     target.controller_context = &device->driver;
     target.controller_mode = target_controller_mode;
@@ -360,6 +350,7 @@ static esp_err_t attach_locked(const char *name,
         .frame_formats = SOLAR_OS_DISPLAY_FORMAT_MONO1_BIT,
         .preferred_stream_fps = 10U,
         .ready = true,
+        .epaper = true,
     };
     ret = device->primary ?
         solar_os_board_display_register_primary(&device->display) :

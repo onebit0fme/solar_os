@@ -6,6 +6,7 @@
 /* Exercise the actual producer and lifecycle with the common keymap service. */
 #define portENTER_CRITICAL_ISR(lock) ((void)(lock))
 #define portEXIT_CRITICAL_ISR(lock) ((void)(lock))
+#define ESP_LOGD(tag, format, ...) ((void)(tag))
 #include "../../src/services/solar_os_tab5_keyboard.c"
 #include "../../src/services/solar_os_tab5_keyboard_driver.c"
 #include "solar_os_keys.h"
@@ -15,7 +16,9 @@ static unsigned fifo_count, read_events, event_count, opened, closed, released;
 static unsigned notifications, irq_notifications, pin_resets, worker_ticks;
 static unsigned allocations, fail_allocation;
 static unsigned ready_ups;
-static int fail_write = -1, fail_read = -1, fail_gpio_step, gpio_step;
+static int fail_write = -1, fail_gpio_step, gpio_step;
+static int transient_write = -1, transient_read = -1;
+static unsigned transient_read_after_events;
 static esp_err_t bus_error, input_error;
 static bool task_failure, wait_timeout, source_failure, ready, empty_race, refill;
 static unsigned worker_limit, last_wait;
@@ -96,6 +99,13 @@ esp_err_t solar_os_input_write_key(solar_os_input_source_t source, uint16_t phys
 }
 esp_err_t solar_os_input_write_char(solar_os_input_source_t source, char key)
 { assert(alive[source]); (void)key; return input_error; }
+esp_err_t solar_os_input_write_key_tap(solar_os_input_source_t source, uint16_t physical,
+    uint16_t usage, uint8_t key, uint8_t mods)
+{
+    esp_err_t err = solar_os_input_write_key(source, physical, usage, key, mods, SOLAR_OS_INPUT_KEY_PRESS);
+    return err != ESP_OK ? err :
+        solar_os_input_write_key(source, physical, usage, key, 0, SOLAR_OS_INPUT_KEY_RELEASE);
+}
 bool solar_os_expansion_find_i2c_bus(const char *name, solar_os_expansion_i2c_bus_t *bus, size_t *index)
 { (void)bus; (void)index; return strcmp(name, "i2c0") == 0 || strcmp(name, "i2c1") == 0; }
 esp_err_t solar_os_bus_i2c_probe(const char *name, uint8_t address)
@@ -104,7 +114,10 @@ esp_err_t solar_os_bus_i2c_read_reg(const char *name, uint8_t address, uint8_t r
 {
     assert(name != NULL && address >= 8U && len == 1U);
     if (bus_error != ESP_OK) return bus_error;
-    if (reg == fail_read) return ESP_FAIL;
+    if (reg == transient_read && read_events >= transient_read_after_events) {
+        transient_read = -1;
+        return ESP_ERR_INVALID_STATE;
+    }
     if (reg == SOLAR_OS_TAB5_KEYBOARD_REG_COUNT) *data = (uint8_t)fifo_count;
     else if (reg == SOLAR_OS_TAB5_KEYBOARD_REG_EVENT) {
         read_events++;
@@ -122,6 +135,7 @@ esp_err_t solar_os_bus_i2c_write_reg(const char *name, uint8_t address, uint8_t 
 {
     assert(name != NULL && address >= 8U && len == 1U);
     if (bus_error != ESP_OK) return bus_error;
+    if (reg == transient_write) { transient_write = -1; return ESP_ERR_TIMEOUT; }
     if (reg == fail_write) return ESP_FAIL;
     regs[reg] = *data;
     if (reg == SOLAR_OS_TAB5_KEYBOARD_REG_COUNT && *data == 0U) fifo_count = 0;
@@ -130,7 +144,7 @@ esp_err_t solar_os_bus_i2c_write_reg(const char *name, uint8_t address, uint8_t 
 static esp_err_t gpio_result(void) { return ++gpio_step == fail_gpio_step ? ESP_FAIL : ESP_OK; }
 esp_err_t gpio_config(const gpio_config_t *config)
 { assert(config->mode == GPIO_MODE_INPUT && config->intr_type == GPIO_INTR_DISABLE); return gpio_result(); }
-esp_err_t gpio_install_isr_service(int flags) { assert(flags == 0); return gpio_result(); }
+esp_err_t solar_os_gpio_isr_service_ensure(void) { return gpio_result(); }
 esp_err_t gpio_isr_handler_add(gpio_num_t pin, void (*handler)(void *), void *arg)
 {
     assert(pin == 1); esp_err_t err = gpio_result();
@@ -222,6 +236,32 @@ int main(void)
     push(0x91); push(0x11); poll_ok(dev); assert(events[event_count-1U].key == '!');
     push(0xb0); push(0x91); push(0x11); push(0x30); poll_ok(dev);
     assert(events[event_count-2U].key == '?');
+    static const struct {
+        uint8_t matrix_code;
+        uint8_t arrow_usage;
+        uint8_t sym_usage;
+    } navigation[] = {
+        {0x4a, 0x50, 0x4a}, /* Left / Home */
+        {0x4c, 0x4f, 0x4d}, /* Right / End */
+        {0x3b, 0x52, 0x4b}, /* Up / Page Up */
+        {0x4b, 0x51, 0x4e}, /* Down / Page Down */
+    };
+    for (size_t i = 0; i < sizeof(navigation) / sizeof(navigation[0]); i++) {
+        const uint8_t code = navigation[i].matrix_code;
+        const unsigned start = event_count;
+        push(code | 0x80U); push(code); poll_ok(dev);
+        assert(event_count == start + 2U && events[start].usage == navigation[i].arrow_usage);
+        assert(events[start + 1U].usage == navigation[i].arrow_usage);
+
+        /* Releasing Sym first must still release the navigation usage. */
+        push(0xb0); push(code | 0x80U); push(0x30); push(code); poll_ok(dev);
+        assert(event_count == start + 6U);
+        const solar_os_input_key_event_t *press = &events[start + 3U];
+        const solar_os_input_key_event_t *release = &events[start + 5U];
+        assert(press->physical_key == events[start].physical_key && release->physical_key == press->physical_key);
+        assert(press->action == SOLAR_OS_INPUT_KEY_PRESS && release->action == SOLAR_OS_INPUT_KEY_RELEASE);
+        assert(press->usage == navigation[i].sym_usage && release->usage == press->usage);
+    }
     push(0xc0); push(0xb2); poll_ok(dev);
     assert(events[event_count-1U].modifiers == SOLAR_OS_INPUT_MOD_LEFT_CTRL);
     solar_os_input_keymap_t *map = malloc(sizeof(*map)); assert(map != NULL);
@@ -236,18 +276,32 @@ int main(void)
     refill = true; push(0xa1); unsigned before = read_events; poll_ok(dev);
     assert(read_events - before == 32U); refill = false;
     detach();
-    /* Saturation, malformed events, read/ack failures publish no staged keys. */
+    /* A transient control error or a failed IRQ acknowledgement preserves events. */
     attach(2); dev = find_device("keyboard0"); unsigned prior = event_count;
+    push(0xa1); push(0x21);
+    transient_read = SOLAR_OS_TAB5_KEYBOARD_REG_MODE;
+    transient_write = SOLAR_OS_TAB5_KEYBOARD_REG_INT_STAT;
+    poll_ok(dev);
+    assert(event_count == prior + 2U && transient_read == -1 && transient_write == -1);
+    prior = event_count;
+    push(0xa1); push(0x21);
+    transient_read = SOLAR_OS_TAB5_KEYBOARD_REG_COUNT;
+    transient_read_after_events = read_events + 1U;
+    fail_write = SOLAR_OS_TAB5_KEYBOARD_REG_INT_STAT;
+    poll_ok(dev);
+    fail_write = -1;
+    assert(event_count == prior + 2U && transient_read == -1);
+    prior = event_count;
+    /* Saturation, malformed events and ambiguous FIFO reads still require recovery. */
     for (unsigned i = 0; i < 32U; i++) push(0xa1);
     assert(poll_once(dev) == ESP_ERR_INVALID_RESPONSE && event_count == prior);
     assert(solar_os_tab5_keyboard_clear(dev->bus, dev->address) == ESP_OK);
     push(0xa1); push(0xfe);
     assert(poll_once(dev) == ESP_ERR_INVALID_RESPONSE && event_count == prior);
     assert(solar_os_tab5_keyboard_clear(dev->bus, dev->address) == ESP_OK);
-    push(0xa1); fail_write = 1;
-    assert(poll_once(dev) == ESP_FAIL && event_count == prior); fail_write = -1;
-    push(0xa1); fail_read = 0x20;
-    assert(poll_once(dev) == ESP_FAIL && event_count == prior); fail_read = -1;
+    push(0xa1); transient_read = SOLAR_OS_TAB5_KEYBOARD_REG_EVENT;
+    assert(poll_once(dev) == ESP_ERR_INVALID_STATE && event_count == prior);
+    assert(fifo_count == 1U && transient_read == -1);
     bus_error = ESP_FAIL; ready = true; worker_limit = 1; worker_ticks = 0;
     before = released; worker(dev);
     assert(dev->recovering && released > before && !ready && last_wait == TAB5_RETRY_MS);

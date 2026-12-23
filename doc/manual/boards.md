@@ -19,14 +19,17 @@ The current tree includes these board targets:
 
 | Target | PlatformIO env | Hardware | Highlights |
 | --- | --- | --- | --- |
+| `seeed_sensecap_watcher` | `seeed_sensecap_watcher` | [Seeed Studio SenseCAP Watcher](https://wiki.seeedstudio.com/watcher_hardware_overview/) | 412x412 SPD2010 QSPI display and touch, Himax HX6538 JPEG camera sampling, ES8311/ES7243E audio, microSD, battery ADC, PCF8563 RTC, wheel with push switch, one RGB LED, Wi-Fi, BLE keyboard input, and an optional USB-to-UART console. J2 exposes GPIO19/20 and shared I2C; Grove carries the same I2C bus. See [Watcher](watcher.md). |
 | `solar_term` | `solar_term` | [SolarTerm](https://github.com/nilseuropa/solar_term), built from the Waveshare ESP32-S3-RLCD-4.2 | Primary ST7305 reflective display target with SDMMC, CDC, UART, RTC, SHTC3, battery ADC, ES8311/ES7210 audio, expansion I2C/SPI/UART/GPIO/ADC/PWM, and runtime-routable SPI3 on GPIO1/GPIO2/GPIO3/GPIO17. SolarOS refers to this hardware configuration as SolarTerm. |
 | `solar_writer` | `solar_writer` | SolarWriter, built from the Elecrow CrowPanel 5.79-inch | 792x272 dual-SSD1683 display, ICS-43432 microphone, shared PCM5102A line output and MAX98357A speaker output, DAC/amp power enabled by default on GPIO21, MAX17048G fuel gauge, DS3231MZ RTC, microSD, and CH340/UART console. GPIO18/19/20/38 belong to the I/O board's USB host wiring. |
+| `solar_synth` | `solar_synth` | [Solar Synth](#solar-synth-pin-map), built from the ESP32-S3-DevKitC-1-N16R8 | 480x320 landscape ILI9488 and XPT2046 resistive touch on the LCDWIKI MSP3520, PCM5102 stereo line output, UART MIDI IN/OUT, and rotary navigation with push buttons. |
 | `freenove_esp32_s3_display_4_0` | `freenove_esp32_s3_display_4_0` | Freenove ESP32-S3 Display 4.0-inch (FNK0104S) | Integrated 480x320 ST7796 display, FT6336 capacitive pointer, ES8311 speaker and microphone, four-bit SDMMC, battery ADC, one WS2812B RGB LED, native USB CDC/host switching, and UART/I2C/GPIO expansion connectors. |
 | `qdtech_es3c28p` | `qdtech_es3c28p` | [QDtech ES3C28P 2.8-inch ESP32-S3 Touch Display](https://www.lcdwiki.com/2.8inch_ESP32-S3_Display) | Capacitive-touch ESP32-S3R8 target with 16 MB flash, 8 MB PSRAM, a 320x240 landscape ILI9341V display, FT6336 pointer, ES8311 speaker and microphone, four-bit SDMMC, battery ADC, one WS2812B, native USB CDC, and UART/I2C/GPIO expansion connectors. |
 | `qdtech_es3n28p` | `qdtech_es3n28p` | [QDtech ES3N28P 2.8-inch ESP32-S3 Display](https://www.lcdwiki.com/2.8inch_ESP32-S3_Display) | Non-touch ESP32-S3R8 target with 16 MB flash, 8 MB PSRAM, a 320x240 landscape ILI9341V display, ES8311 speaker and microphone, four-bit SDMMC, battery ADC, one WS2812B, native USB CDC, and UART/I2C/GPIO expansion connectors. |
 | `elecrow_crowpanel_esp32_s3_4_2_epaper` | `elecrow_crowpanel_esp32_s3_4_2_epaper` | Elecrow CrowPanel ESP32-S3 4.2-inch E-paper | ESP32-S3-WROOM-1-N8R8 target with a 400x300 SSD1683 e-paper display, microSD over SDSPI, CH340C/UART console, rotary/menu/exit controls, status LED, Wi-Fi, BLE, and expansion I2C/SPI/UART/1-Wire/GPIO/ADC/PWM. |
 | `elecrow_crowpanel_esp32_s3_5_79_epaper` | `elecrow_crowpanel_esp32_s3_5_79_epaper` | [Elecrow CrowPanel ESP32-S3 5.79-inch E-paper](https://www.elecrow.com/wiki/CrowPanel_ESP32_E-paper_5.79-inch_HMI_Display.html) | ESP32-S3-WROOM-1-N8R8 target with a 792x272 dual-SSD1683 e-paper display, microSD over SDSPI, CH340C/UART console, rotary/menu/exit controls, status LED, Wi-Fi, BLE, and expansion I2C/SPI/UART/1-Wire/GPIO/ADC/PWM. |
 | `waveshare_esp32_s3_epaper_3_97` | `waveshare_esp32_s3_epaper_3_97` | [Waveshare ESP32-S3-ePaper-3.97](https://docs.waveshare.com/ESP32-S3-ePaper-3.97) | ESP32-S3-WROOM-1-N16R8 target with an SSD1677 e-paper display that defaults to 800x480 landscape, AXP2101 battery/charger monitoring, QMI8658 six-axis IMU, four-bit SDMMC, native USB CDC, UART, PCF85063 RTC, SHTC3 temperature/humidity sensor, ES8311 speaker/microphone audio, rotary navigation, Wi-Fi, BLE, and expansion I2C/UART. |
+| `seeed_reterminal_e1001` | `seeed_reterminal_e1001` | [Seeed Studio reTerminal E1001](https://wiki.seeedstudio.com/getting_started_with_reterminal_e1001/) | ESP32-S3R8, 32 MB flash, 8 MB PSRAM, 800x480 UC8179/GDEY075T7 monochrome e-paper, SHT40, PCF8563, SY6974B charger and battery ADC, PDM microphone, PWM buzzer, shared-SPI microSD, buttons, and UART console over the USB bridge. |
 | `seeed_reterminal_e1003` | `seeed_reterminal_e1003` | [Seeed Studio reTerminal E1003](https://wiki.seeedstudio.com/getting_started_with_reterminal_e1003/) | ESP32-S3R8, 32 MB flash, 8 MB PSRAM, 1872x1404 IT8951/ED103TC2 e-paper with 16 gray levels, GT911 touch, SHT40, PCF8563, SY6974B charger and battery ADC, PDM microphone, PWM buzzer, shared-SPI microSD, buttons, and UART console over the USB bridge. |
 | `seeed_reterminal_sticky` | `seeed_reterminal_sticky` | [Seeed Studio reTerminal Sticky](https://www.seeedstudio.com/reTerminal-Sticky-p-6861.html) | ESP32-S3R8 target with 32 MB flash, 8 MB PSRAM, 3.97-inch 800x480 monochrome e-paper with SSD1677/SSD2677 startup detection, GT911 capacitive touch, three physical buttons (AI/Power: sleep/wake on tap, shutdown on hold; Up: arrow on tap, BLE pairing on hold; Down: arrow on tap), Wi-Fi, and BLE. Console is UART0 (CH343). |
 | `m5stack_papermono` | `m5stack_papermono` | [M5Stack Paper Mono](https://docs.m5stack.com/en/core/PaperMono) | ESP32-S3R8 target with 16 MB flash, 8 MB OPI PSRAM, a 3.97-inch 480x800 SSD1677 e-paper panel and FT6336G touch, M5PM1 power management (VBAT, shutdown, frontlight PWM), M5IOE1 GPIO expander for panel/radio/storage rails, an SX1262 LoRa stamp, an I2C ST25R3916 NFC-A reader, RX8130CE RTC, BMI270 IMU, IP2315 USB charger behind a gated I2C switch, four-bit SDMMC, a PWM buzzer, a PDM microphone, two front buttons (A: Enter on tap, BLE pairing on hold, wake from sleep; B: Escape on tap, clean shutdown on long press), native USB CDC/host switching, Wi-Fi, and BLE. NFC power starts disabled and is enabled with `nfc power on`. The IP2315 charger is only addressable when its I2C gate is opened; if the charger entered LED mode after a USB plug-in, charge status stays undetermined until VIN is removed. |
@@ -36,14 +39,30 @@ The current tree includes these board targets:
 | `freenove_esp32_wrover_v3` | `freenove_esp32_wrover_v3` | Freenove ESP32-WROVER v3.0 (FNK0060) | Classic ESP32 target with 8 MB PSRAM, CH340/UART console, one-bit SDMMC, Wi-Fi, BLE, a GPIO0 BOOT/KEY button, and a 384x288 monochrome PAL composite display on GPIO25. |
 | `ttgo_vga32_v14` | `ttgo_vga32_v14` | LilyGO TTGO VGA32 v1.4 | ESP32-PICO-D4 desktop target with 8 MB external PSRAM, build-selectable 320x200@70Hz, 320x240@60Hz, 640x400@70Hz, or 640x480@60Hz VGA output through the onboard RGB222 resistor DAC, GPIO25 mono DAC audio, a default-attached PS/2 keyboard, v1.4 microSD wiring over HSPI, USB-UART, Wi-Fi, BLE disabled by default, and two input-only expansion GPIOs. |
 | `esp32_s3_devkitc1_n16r8` | `esp32_s3_devkitc1_n16r8` | Espressif ESP32-S3-DevKitC-1-N16R8 | Headless ESP32-S3 target with CDC, UART, Wi-Fi, BLE, a GPIO0 BOOT/KEY button, expansion I2C/SPI/UART/GPIO/ADC/PWM, graphics through attachable display targets, and no primary display or onboard sensors. |
-| `goouuu_esp32_s3cam` | `goouuu_esp32_s3cam` | GOOUUU ESP32-S3CAM | Headless ESP32-S3 camera target with 16 MB flash, 8 MB PSRAM, native USB CDC, CH340/UART console, one-bit SDMMC, an onboard WS2812, Wi-Fi, BLE, and fixed DVP/SCCB camera wiring. Its required `driver.camera-esp32` package exposes OV2640/OV5640 detection and bounded QVGA/VGA JPEG capture through `service.camera`; `cam-webd` adds a single-client MJPEG stream and JPEG snapshots with optional authentication over the shared HTTP server. |
+| `qemu_esp32s3` | `qemu_esp32s3` | QEMU ESP32-S3 (DevKitC-1-N16R8 layout) | Headless ESP32-S3 target for Espressif's QEMU `esp32s3` machine, with a UART0 shell exposed as a host serial device, shared host-directory storage at `/host`, and audio playback through `audio0`. No display, networking, BLE, microphone, battery or SD card. Host storage and audio default on for Linux and macOS; native Windows requires WSL or an extended emulator for these features. Build and launch: [Running SolarOS in QEMU](qemu.md). |
+| `qemu_esp32s3_mono` | `qemu_esp32s3_mono` | QEMU ESP32-S3 with 300x400 monochrome display | A 1bpp `display0`, native HID keyboard, absolute touch or relative mouse input through `input0`, and host networking through `eth0`, reported as Wi-Fi. Includes host storage, audio playback, and a separate UART0 console. The desktop window defaults to 600x800 at 2x zoom. [Running SolarOS in QEMU](qemu.md). |
+| `qemu_esp32s3_mono_120x32` | `qemu_esp32s3_mono_120x32` | QEMU ESP32-S3 with 120x32 monochrome display (temporary) | A 1bpp `display0` for small-screen testing. The desktop window defaults to 480x128 at 4x zoom. [Running SolarOS in QEMU](qemu.md). |
+| `qemu_esp32s3_rgb` | `qemu_esp32s3_rgb` | QEMU ESP32-S3 with 480x320 RGB display | An RGB565 color `display0` with indexed and monochrome graphics, native HID keyboard, absolute touch or relative mouse input through `input0`, and host networking through `eth0`, reported as Wi-Fi. Includes host storage, audio playback, and a separate UART0 console. The desktop window defaults to 960x640 at 2x zoom. [Running SolarOS in QEMU](qemu.md). |
+| `goouuu_esp32_s3cam` | `goouuu_esp32_s3cam` | GOOUUU ESP32-S3CAM | Headless ESP32-S3 camera target with 16 MB flash, 8 MB PSRAM, native USB CDC, CH340/UART console, one-bit SDMMC, an onboard WS2812, Wi-Fi, BLE, and fixed DVP/SCCB camera wiring. Supports OV2640 and OV5640 detection and JPEG or RGB565 capture. Run `camera resolutions` for supported sizes. The `cam-webd` job serves a single-client MJPEG stream and JPEG snapshots with optional authentication over the shared HTTP server. |
+| `waveshare_esp32_s3_cam` | `waveshare_esp32_s3_cam` | [Waveshare ESP32-S3-CAM-OVxxxx V1.1](https://docs.waveshare.com/ESP32-S3-CAM-OVxxxx) | Headless ESP32-S3R8 with 16 MB flash and 8 MB PSRAM, DVP camera, USB Serial/JTAG console, one-bit SDMMC, ES8311 speaker output, ES7210 microphone capture, Wi-Fi, and BLE. |
 | `esp32_devkitc_v4_wrover` | `esp32_devkitc_v4_wrover` | Espressif ESP32-DevKitC V4 with ESP32-WROVER-E | Headless classic ESP32 target with PSRAM, UART, Wi-Fi, BLE, a GPIO0 BOOT/KEY button, expansion I2C/SPI/UART/GPIO/ADC/PWM/I2S, graphics through attachable display targets, and no built-in peripherals. |
 | `devkitc1_epaper_workbench` | `esp32_s3_devkitc1_n16r8` with `SOLAR_OS_BOARD=devkitc1_epaper_workbench` | ESP32-S3 DevKitC-1 E-paper Workbench | Manifest-generated development target with fixed CardKB, 400x300 SSD1683 display, and SDSPI storage attachments. |
 | `t_lora_pager` | `t_lora_pager` | LilyGO T-LoRa-Pager (SX1262) | ESP32-S3-WROOM-1-N16R8 target with a 480x222 ST7796 display, a TCA8418 4x10 matrix keyboard, an SX1262 LoRa radio, PCF85063 RTC, microSD over SDSPI, ES8311 audio, a BQ27220 battery gauge, a BQ25896 charger, a rotary encoder, an XL9555 I2C GPIO controller for integrated power rails, a MIA-M10Q GNSS receiver, an ST25R3916 NFC-A reader, a BHI260AP IMU, a DRV2605 haptic controller, native USB CDC, Wi-Fi, BLE, and expansion I2C/SPI/UART/GPIO/ADC/PWM. SD power and its external pull-up start enabled; GNSS and NFC power start disabled and are enabled with `gnss power on` and `nfc power on`. Use `haptic play EFFECT` for DRV2605 ROM effects 1 through 117. The Pager fixes BQ25896 fast-charge current at 704 mA during attachment; inspect or explicitly change charger settings with `charger`. |
-| `thinknode_m9` | `thinknode_m9` | [Elecrow ThinkNode M9](https://www.elecrow.com/wiki/ThinkNode_M9_Meshtastic_Communication_Terminal_with_Full_Keyboard.html) | ESP32-S3R8 target with 16 MB flash, 8 MB PSRAM, a 320x240 ST7789 display, a 37-key STC8H-scanned QWERTY keypad with backlight, microSD over SDSPI, PCF8563 RTC, ATGM336H or BM72A GNSS over NMEA, battery ADC, passive buzzer, CH340C-class (CH340K) USB/UART console, Wi-Fi, and BLE. The keypad I2C address identifies the board revision (0x6c is v1.0, 0x6d is v1.1). The GNSS enable rail is active-low on v1.0, which the manifest declares; a v1.1 board, active-high, sets `active = 1` on `gnss0`. GNSS power starts disabled and is enabled with `gnss power on`. The keypad's Home key exits the foreground app, Back is escape, Messages/Maps/Pin are F1/F2/F3, long-press Pin is F4, and the Message key arms the one-shot compose layer that supplies tab, pipe, backslash, brackets, and the other characters the keypad cannot type directly. Composed up and down page through the scrollback and composed right is tab (see the `stc8h-keyboard` driver reference). The onboard LR1110 LoRa radio is driven by the `lr11xx` driver as `radio0` on the shared SPI bus, declared at 915 MHz with a 3.3 V TCXO and the board's own DIO5/DIO6 antenna-switch table; an 868 MHz unit changes the `freq` binding. It has exchanged LoRa packets with an RNode on the bench; 2.4 GHz, GNSS scanning, and Wi-Fi scanning are out of scope (the board has a separate ATGM336H GNSS receiver). |
+| `thinknode_m9` | `thinknode_m9` | [Elecrow ThinkNode M9](https://www.elecrow.com/wiki/ThinkNode_M9_Meshtastic_Communication_Terminal_with_Full_Keyboard.html) | ESP32-S3R8 target with 16 MB flash, 8 MB PSRAM, a 320x240 ST7789 display, a 37-key STC8H-scanned QWERTY keypad with backlight, microSD over SDSPI, PCF8563 RTC, ATGM336H or BM72A GNSS over NMEA, battery ADC, passive buzzer, CH340C-class (CH340K) USB/UART console, Wi-Fi, and BLE. The keypad I2C address identifies the board revision (0x6c is v1.0, 0x6d is v1.1). The GNSS enable rail is active-low on v1.0, which the manifest declares; a v1.1 board, active-high, sets `active = 1` on `gnss0`. GNSS power starts disabled and is enabled with `gnss power on`. The keypad's Home key exits the foreground app, Back is escape, Messages/Maps/Pin are F1/F2/F3, long-press Pin is F4, and from an empty display-shell prompt Home opens the launcher, Messages the chat, Maps the manual, and Pin the contacts (fixed board key actions). The Message key arms the one-shot compose layer that supplies tab, pipe, backslash, brackets, and the other characters the keypad cannot type directly, and Ctrl+A/C/F/O/S/V/X/Y/Z from those letters. Composed up and down page through the scrollback, composed right is tab, and composed backspace is delete (see the `stc8h-keyboard` driver reference). The onboard LR1110 LoRa radio is driven by the `lr11xx` driver as `radio0` on the shared SPI bus, declared at 915 MHz with a 3.3 V TCXO and the board's own DIO5/DIO6 antenna-switch table; an 868 MHz unit changes the `freq` binding. It has exchanged LoRa packets with an RNode on the bench; 2.4 GHz, GNSS scanning, and Wi-Fi scanning are out of scope (the board has a separate ATGM336H GNSS receiver). |
 | `t_deck_plus` | `t_deck_plus` | LilyGO T-Deck Plus | ESP32-S3FN16R8 target with a 320x240 ST7789 display, GT911 touch, I2C keyboard, five-way trackball, separate I2S speaker output and ES7210 microphone capture, SX1262 LoRa radio, microSD over SDSPI, battery ADC, internal GPS UART, native USB CDC, Wi-Fi, and BLE. |
 | `waveshare_esp32_s3_sim7670g_4g` | `waveshare_esp32_s3_sim7670g_4g` | [Waveshare ESP32-S3-SIM7670G-4G V2.0](https://www.waveshare.com/esp32-s3-sim7670g-4g.htm) | Headless ESP32-S3R8 target with 16 MB flash, 8 MB PSRAM, CH343/UART console, SIM7670G AT, GNSS, and IPv4 PPP access over UART1, MAX17048 battery gauge, one-bit SDMMC, one WS2812B, Wi-Fi, BLE, and expansion GPIO/ADC/PWM/SPI/I2S. Set the DIP switches to CAM OFF, HUB ON, 4G OFF, USB OFF. With CAM off, the unused camera signal pins are available as expansion GPIOs and can form runtime SPI or I2S buses; GPIO15/GPIO16 remain the shared MAX17048 I2C bus and GPIO46 remains blocked as an input-only strapping pin. SolarOS drives GPIO21 active-high to control the modem VBAT rail; leave the 4G switch OFF to avoid contention and permit software power-off/reset. The modem UART belongs exclusively to PPP while connected; disconnect it before AT or GNSS use. Camera support is not included. |
-| `waveshare_esp32_s3_sim7670g_4g_epaper` | `waveshare_esp32_s3_sim7670g_4g` with `SOLAR_OS_BOARD=waveshare_esp32_s3_sim7670g_4g_epaper` | Waveshare ESP32-S3-SIM7670G-4G E-paper workbench | Expansion-export reference target with a fixed M5Stack TAB5 keyboard on the board-owned I2C bus at address `0x6d`, INT on GPIO41, and a fixed primary 400x300 SSD1683 display on SPI2 using GPIO3/GPIO7 through GPIO12. GPIO40 remains available for expansion. |
+| `waveshare_esp32_s3_sim7670g_4g_epaper` | `solar_term_lte` | Waveshare ESP32-S3-SIM7670G-4G E-paper workbench | Fixed 400x300 SSD1683 on SPI2, M5Stack TAB5 keyboard on `i2c0` at `0x6d` with INT on GPIO14, and a quadrature encoder on GPIO41 and GPIO40 with its KEY switch on GPIO39. |
+
+The Waveshare ESP32-S3-CAM V1.1 shell runs on USB-C through `cdc0`.
+The J11 UART header shares GPIO43 and GPIO44 with the microSD slot, so keep
+that header disconnected during storage use. J6 exposes shared `i2c0`.
+Use `camera status` to identify the installed sensor and `camera capture FILE`
+for a JPEG. OV5640 and OV3660 encode JPEG in hardware. GC2145 and GC0308
+use software JPEG encoding up to VGA. To save an uncompressed frame, use
+`camera capture /frame.rgb565 qvga --format rgb565`. Run `camera resolutions`
+to check the sizes available for each format. The full flavor includes `cam-webd`
+for HTTP snapshots and MJPEG streaming. The optional LCD/touch panel and
+battery telemetry are outside this profile.
 
 Build `pio run -e cl_32` for either CL-32 screen. The board-owned
 `cl32-display` adapter identifies ST7305 RLCD or SSD1685 e-paper at startup and
@@ -54,7 +73,7 @@ RLCD modules without register readback are identified through their reset/TE
 response on GPIO14; the SSD1685 software-reset BUSY pulse distinguishes e-paper.
 
 T-Deck Plus registers its factory L76K or MIA-M10Q receiver as `gnss0` through
-the `nmea` driver, listening at 9600 baud and trying 38400 if needed. Use
+the `nmea` driver, listening at 38400 baud and trying 9600 if needed. Use
 `gnss list` and `gnss fix gnss0` to inspect it. This NMEA path supplies position,
 UTC, and satellite information; position accuracy and PDOP are unavailable.
 The receiver has no independent power control. The standard T-Deck Plus has no
@@ -63,8 +82,8 @@ onboard NFC reader.
 The Grove connector is the T-Deck's only expansion connector. Its UART signals
 (ESP32 TX GPIO43, RX GPIO44) are shared with the onboard GNSS receiver. The I/O
 map shows this connector, not the internal display, radio, or audio wiring.
-`gnss0` attaches automatically with `origin=board`, but can be detached to
-release `uart0`:
+`gnss0` attaches automatically with `origin=board`. Detach it to let another
+client use the existing `uart0` bus.
 
 ```text
 expansion detach gnss0
@@ -78,8 +97,8 @@ expansion attach gnss0
 ```
 
 Restoring it uses the board's original bindings and retains `origin=board`.
-If an external device changed the bus rate, run `uart baud uart0 9600` before
-restoring GNSS so detection starts at the factory rate and can try 38400.
+If an external device changed the bus rate, run `uart baud uart0 38400` before
+restoring GNSS so detection starts at the board default.
 Detachment lasts until restoration or reboot, including while other board
 devices retry attachment. Detaching stops the GNSS reader and releases the
 software UART claim; the receiver remains powered and electrically connected.
@@ -91,6 +110,11 @@ are changed in receiver RAM only, without changing sentence rates or baud.
 Software silencing does not guarantee that the receiver's TX pin becomes high
 impedance. An external transmitter on the same signal still needs electrical
 isolation unless the receiver's hardware specifies a suitable disconnected state.
+
+To release GPIO43 and GPIO44 for another use, detach `gnss0`, close any other
+user of `uart0`, and run `expansion bus detach uart0`. After releasing any
+temporary pin claims, run `expansion bus attach uart0` followed by
+`expansion attach gnss0` to restore the board receiver.
 
 ## Define a custom board
 
@@ -375,6 +399,7 @@ The current capability flags are:
 | `POINTER` | Board-integrated absolute or relative pointing input. Events carry a source, pointer ID, display target, coordinates, deltas, buttons, and press/move/release action. |
 | `STREAMING_DISPLAY` | The board's primary display has a bounded-cadence raster-frame presenter suitable for animation or games. This is separate from ordinary terminal and GUI drawing. |
 | `CAMERA` | A board-integrated camera interface and fixed pin contract are present. This hardware fact does not by itself imply that a camera driver or capture service is included. |
+| `QEMU` | An emulated board. Virtual input, display, network, and host-directory packages are restricted to these targets. |
 | `TEMPERATURE` | Temperature sensor service. |
 | `HUMIDITY` | Humidity sensor service. |
 
@@ -1241,7 +1266,7 @@ the next presentation resets the controller and performs a full cleanup.
 For repeated native black/white recovery cycles, use `display relax display0`
 (60 seconds) or `display relax display0 3600` (one hour). The command restores
 the saved image and pulse settings when it finishes or is interrupted. See
-[Display commands](commands.md#hardware-and-time) for supported panels and cancellation.
+[Display commands](commands.hardware.md) for supported panels and cancellation.
 The pattern script `tests/hil/epd_pulse_pattern.py` exercises both transition
 directions and moves patches across both controller halves. Its printed
 messages mark queued presentations; `gfx.present()` returns before physical
@@ -1301,43 +1326,106 @@ assembled board exposes no unallocated runtime-safe GPIOs on U5. See
 Build with `pio run -e solar_writer`. The target uses the same 8 MB OTA and
 serial partition layouts as the base CrowPanel.
 
+## Solar Synth pin map
+
+Build with `pio run -e solar_synth`. At boot, SolarOS brings up the 480x320
+landscape display, touch, stereo DAC, and rotary navigation controls. Start the
+MIDI worker with `job start midi midi0`, then run `synth` in the default `full`
+flavor. The ILI9488 uses rotation 3. The XPT2046 swaps its axes and inverts
+the resulting vertical axis to match.
+Use `input test touch0` to check alignment and the
+[XPT2046 calibration instructions](xpt2046.md) to measure the panel's touch bounds.
+
+The ILI9488 and XPT2046 share `spi0` and have separate chip selects. MSP3520
+pin numbers and labels follow the [LCDWIKI module manual](https://www.lcdwiki.com/res/MSP3520/3.5inch_SPI_Module_MSP3520_User_Manual_EN.pdf#page=3).
+
+| MSP3520 pin | Module signal | ESP32-S3 GPIO | DevKitC-1 header |
+| ---: | --- | ---: | --- |
+| 1 | VCC | — | J1-1 or J1-2 (3V3), or J1-21 (5V) |
+| 2 | GND | — | J1-22 |
+| 3 | CS | 10 | J1-16 |
+| 4 | RESET | 15 | J1-8 |
+| 5 | DC/RS | 14 | J1-20 |
+| 6 | SDI (MOSI) | 11 | J1-17 |
+| 7 | SCK | 12 | J1-18 |
+| 8 | LED (active-high PWM) | 16 | J1-9 |
+| 9 | SDO (LCD MISO) | — | Leave open |
+| 10 | T_CLK | 12 | J1-18 |
+| 11 | T_CS | 4 | J1-4 |
+| 12 | T_DIN | 11 | J1-17 |
+| 13 | T_DO (touch MISO) | 13 | J1-19 |
+| 14 | T_IRQ (active low) | 5 | J1-5 |
+
+| Peripheral | Module signal | ESP32-S3 GPIO | DevKitC-1 header |
+| --- | --- | ---: | --- |
+| PCM5102 (`I2S1`) | BCK | 6 | J1-6 |
+| PCM5102 (`I2S1`) | DIN | 7 | J1-7 |
+| PCM5102 (`I2S1`) | LRCK / LCK / WS | 21 | J3-18 |
+| MIDI (`UART1`, 31,250 baud) | TX → MIDI OUT driver | 17 | J1-10 |
+| MIDI (`UART1`, 31,250 baud) | RX ← MIDI IN receiver | 18 | J1-11 |
+| Vertical encoder | A | 1 | J3-4 |
+| Vertical encoder | B | 47 | J3-17 |
+| Horizontal encoder | A | 39 | J3-9 |
+| Horizontal encoder | B | 40 | J3-8 |
+| Encoder push button | Enter | 41 | J3-7 |
+| Encoder push button | Esc → Tab | 42 | J3-6 |
+
+- Set the J1 power jumper on the MSP3520 PCB to open for 5 V VCC or bridged
+  for 3.3 V VCC. Use 3.3 V logic with either supply. The module has an onboard
+  T_IRQ pull-up and a backlight driver. Leave LCD SDO open so XPT2046 T_DO
+  alone drives MISO. See the [MSP3520 schematic](https://www.lcdwiki.com/res/MSP3520/3.5%E5%AF%B8SPI%E6%A8%A1%E5%9D%97%E5%8E%9F%E7%90%86%E5%9B%BE.pdf)
+  and the [DevKitC-1 header reference](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/user_guide_v1.1.html#header-block).
+- Configure the PCM5102 module for three-wire I2S with SCK/MCLK and FMT held
+  low and XSMT high, using the module's straps if present. The DAC provides
+  left and right line outputs. See the [PCM5102A datasheet](https://www.ti.com/lit/ds/symlink/pcm5102a.pdf).
+- For DIN MIDI, use an optoisolated input receiver with a 3.3 V logic output and
+  a current-limited output driver. See the [MIDI DIN electrical specification](https://midi.org/5-pin-din-electrical-specs).
+- SolarOS decodes the two quadrature phases of each KY-040 together and emits
+  one direction key per detent. The vertical encoder sends Up/Down and the
+  horizontal encoder sends Left/Right. Wire each normally open push button
+  between its GPIO and ground. SolarOS enables internal pull-ups on all six
+  inputs. GPIO39–42 occupy the external JTAG signals. GPIO2 (J3-5) is available
+  for expansion GPIO, ADC, or PWM.
+
 ## Waveshare 4G E-paper
 
-The `waveshare_esp32_s3_sim7670g_4g_epaper` target uses the monochrome
-Waveshare 4.2-inch V2/revision-2.2 SSD1683 profile at 400x300. Native refresh
-defaults to `auto`, with dirty-window partial updates and periodic full cleanup.
-The display remains on its existing board-owned SPI bus and pins.
+Build SolarTerm LTE with `pio run -e solar_term_lte`.
 
-The optional experimental pulse adapter uses row-major transfers on one
-controller, the shared per-pixel drive budget and history, asynchronous scans,
-and adaptive native cleanup. Select it with:
+The KY-040 sends Up/Down through its quadrature inputs on GPIO41 (A) and
+GPIO40 (B). Its active-low push switch is the system KEY on GPIO39. Use the
+BOOT button on GPIO0 to wake from system sleep.
+
+The `waveshare_esp32_s3_sim7670g_4g_epaper` target uses the monochrome
+Waveshare 4.2-inch V2/revision-2.2 SSD1683 profile at 400x300. It starts in
+`refresh=pulse`, which uses the shared SSD1683 Fastwave waveform builder, the
+per-pixel drive budget, and adaptive native cleanup. Check or reselect it with:
 
 ```text
 display mode display0 refresh=pulse
 display mode display0
 ```
 
-Initial pulse defaults are 3 drive cycles, 8 scan frames, FR code 4,
-asynchronous operation, hardware completion pacing, supply
-cycling, normal booster ramp, the configured board SPI clock, and adaptive
-cleanup with a baseline of 64. These values are a calibration starting point;
-optical contrast, erasure, ghosting, and achieved cadence require inspection
-on the physical panel. The requested interval is not a measured frame rate.
+Mode output identifies the adapter as `waveform=fastwave`. Pulse defaults are
+4 drive cycles, 6 scan frames, FR code 5, asynchronous operation, hardware
+completion pacing, fast booster ramp, 10 MHz SPI, and adaptive cleanup with a
+baseline of 64. The driver keeps the panel supply on during a scan burst and
+powers it down at idle.
 
 The adapter exposes the same pulse controls as
 [SolarWriter](#solarwriter), including `drive-cycles`, `pulse-frames`,
 `waveform-fr`, `cleanup-every`, `cleanup-policy`, `pulse-scan`, `pulse-period`,
 `pulse-power`, `pulse-ramp`, and `pulse-spi-khz`. Mode output reports scan timings,
 pending pixels, and cleanup counters. `log show` includes native transfer/drive
-timings and pulse scan timings for comparison. Faster ramp, held supplies, and
-higher SPI clocks require separate panel and wiring validation.
+timings and pulse scan timings for comparison. Higher SPI clocks require
+separate wiring validation.
 
-The waveform uses the power rails and VCOM setting published for Waveshare's
-4.2-inch V2 custom-LUT path; it is a monochrome differential drive waveform,
-not native grayscale. Switching back with
-`display mode display0 refresh=auto` resets the controller and cleans up on
-the next presentation. A failed asynchronous pulse disables scanning and
-immediately restores the newest accepted target with a native full refresh.
+Fastwave uses the panel's nominal drive rails and a near-neutral VCOM during
+monochrome differential updates. `display mode display0 refresh=auto` resets
+the controller and cleans up on the next presentation, then uses dirty-window
+partial updates with periodic full cleanup. Select `refresh=fast` for
+Waveshare's factory fast full-screen waveform. A failed asynchronous pulse
+disables scanning and immediately restores the newest accepted target with a
+native full refresh.
 
 ## Waveshare ESP32-S3-ePaper-3.97
 
@@ -1398,6 +1486,47 @@ pio run -e waveshare_esp32_s3_epaper_3_97
 ```
 
 
+## Seeed Studio reTerminal E1001
+
+The `seeed_reterminal_e1001` target uses an ESP32-S3R8, 32 MB flash, 8 MB
+PSRAM, and the 7.5-inch GDEY075T7 monochrome panel with a UC8179 controller.
+Its native geometry is 800x480; the default display scale is 2. The display
+shell starts at boot. The USB-C connector exposes UART0 on GPIO43/44 through a
+CH340 UART bridge; start a USB serial shell when needed with
+`session create shell uart0`. Native USB CDC is disabled because GPIO19/20
+carry the onboard I2C bus.
+
+| Peripheral | Connections |
+| --- | --- |
+| Display and SD SPI | SCLK 7, MISO 8, MOSI 9; display CS 10, SD CS 14 |
+| UC8179 controls | DC 11, reset 12, busy 13; no panel power enable |
+| I2C | `i2c0`: SDA 19, SCL 20; SHT40 `0x44`, PCF8563 `0x51` |
+| Charger I2C | `i2c1`: SDA 39, SCL 40; SY6974B `0x6b` |
+| Battery | ADC GPIO1, divider 2:1, measurement enable 21; capacity 2000 mAh |
+| MicroSD | Power enable 16, card detect 15; shared SPI with the display |
+| Microphone | PDM clock 42, data 41, power enable 38 |
+| Buzzer and LED | PWM buzzer 45; active-low green LED 6 |
+| Buttons | GPIO3 confirm/wake; GPIO4 up, hold for BLE pairing; GPIO5 down, hold for two seconds to send Escape |
+| J2 | 3.3 V, ground, GPIO46, GPIO2/ADC, TX1 17, RX1 18, SCL20, SDA19 |
+
+GPIO2, GPIO17, GPIO18 and GPIO46 are free GPIO/PWM slots; GPIO2 is also an ADC
+slot. The I2C pins on J2 remain owned by `i2c0`.
+GPIO46 is an ESP32-S3 strapping pin with an internal pull-down: leave it low or
+floating through reset. If it is held high while GPIO0 is low, the chip cannot
+enter download mode.
+The `io` Layout view shows all eight J2 positions in pin order, including 3V3 and GND.
+
+The display uses the panel's OTP waveforms. A full refresh uses the fast
+waveform; `refresh=auto` uses partial refreshes with a periodic full cleanup,
+as on other UC8179 panels.
+
+The `charger0` provider configures a 1000 mA input limit, 4100 mV input voltage
+threshold, 480 mA charge current, and 4208 mV charge voltage.
+
+Build with `pio run -e seeed_reterminal_e1001`. Its `full` flavor uses the
+32 MB partition layout. The SD card must be FAT32; cards of 32 GB and larger
+usually ship as exFAT and need reformatting.
+
 ## Seeed Studio reTerminal E1003
 
 The `seeed_reterminal_e1003` target uses an ESP32-S3R8, 32 MB flash, 8 MB
@@ -1425,8 +1554,9 @@ GPIO47 has no ADC function. Only GPIO6 and GPIO47 are free GPIO/PWM slots;
 GPIO6 is also an ADC slot. The I2C pins on J2 remain owned by `i2c0`.
 The `io` Layout view shows all six J2 positions in pin order, including 3V3 and GND.
 
-The display defaults to 10 MHz SPI. `display mode display0` reports the actual
-SPI rate.
+The display defaults to 20 MHz SPI writes and 10 MHz reads. Initial controller
+setup uses 10 MHz before selecting the write clock. `display mode display0`
+reports the actual write and read rates.
 
 The display provider uses PSRAM for its monochrome canvas, packed gray image,
 and comparison image. Its transfer buffer uses DMA memory. It reads the
@@ -1454,12 +1584,32 @@ preserved. The default `grayscale=4` quantizes output to levels 0, 5, 10 and 15;
 Both grayscale settings use the same transfer size. Native 2-bit uploads are
 not used: the controller maps them to levels 0, 4, 8 and 12, which omit white.
 The retained image keeps its original shades in either mode.
+`display mode display0 grayscale=2` selects monochrome output with ordered
+4x4 dithering and compact 1-bit retained and pending images. Each native image
+uses 328536 bytes instead of 1314144 bytes; asynchronous raster presentation
+uses 1971216 fewer PSRAM bytes across those two images. The shared display
+queue also handles monochrome text with compact targets, saving 1634248
+bytes compared with four- or sixteen-level text presentation. The shared display
+service also selects a monochrome application canvas. `view` decodes to gray
+and draws through that canvas, avoiding its INDEX8 canvas and RGB565 staging
+buffer. Close and reopen graphics apps after changing modes so their working
+buffers follow the new preference. `storage-bpp` and `image-bytes` report the retained image
+format and bytes per image, independently of transfer `bpp`.
+Switching back to `grayscale=4` or `grayscale=16` reallocates 4-bit images;
+new presentations supply their original shades again. Mode changes preserve
+the current mode if allocation fails and establish a full baseline on the next
+presentation. Grayscale selection is runtime-only.
 A change between transfer formats,
 startup, recovery, and periodic cleanup use the full panel. `display mode display0`
 reports the last refresh time, upload/preparation time, waveform wait, rectangle,
 and transfer bit depth, plus upload bytes, chunks and regions. These timings
 cover the driver refresh, after rendering. Bulk uploads use interrupt-driven
 DMA in chunks of up to 4 KiB and release the shared SD bus between chunks.
+Compact full-width images can transfer directly from PSRAM; `dma-direct`
+reports how many bytes of the last upload used that path. Other regions and
+unaligned ends use the bounded DMA staging buffer. Monochrome text preserves
+changed regions through scaling and conversion; compatible presenters combine
+both steps while keeping the native canvas available for overlays and exports.
 Mode status also reports the controller firmware (`fw`) and waveform identity (`lut-id`).
 Monochrome and raster graphics presentations use the shared e-paper worker:
 input processing continues during panel uploads and waveform waits, and newer

@@ -3,8 +3,8 @@ id = "expansion"
 title = "Expansion drivers and attached devices"
 section = "hardware"
 summary = "Discover, attach, and detach package-gated expansion devices"
-aliases = ["devices", "drivers", "expansion-export", "ssd1683", "epaper", "e-paper", "st7305", "ili9341", "st7796", "st7789", "gc9a01", "cvbs", "pal", "vga32", "cardkb", "tdeck-keyboard", "tab5-keyboard", "keyboard", "tca8418", "inputronic-keyboard", "lilygo-pager-keyboard", "rotary-encoder", "ft6336", "gt911", "mgc3130", "skywriter", "sdmmc", "sdspi", "micro-sd", "pcf85063", "ds3231", "shtc3", "battery-adc", "max17048", "audio-pwm", "ledc-audio", "pcm1808", "i2s-adc", "pcm5102", "pcm5102a", "i2s-output", "i2s-dac", "es8311", "es7210", "esp32-dac", "rfm69", "rfm69h", "rfm95", "sx1262", "lr11xx", "lr1110", "lr1120", "lr1121", "ublox-mia-m10q", "st25r3916", "bhi260ap", "drv2605", "bq25896", "bq27220", "xl9555", "neopixel", "ws2812", "lora", "fsk", "gfsk", "msk", "gmsk", "ook"]
-keywords = "python lua expansion device driver category attach detach save startup export manifest snapshot custom board bindings display epaper e-paper ssd1677 ssd1683 st7305 ili9341 st7796 st7789 gc9a01 cvbs pal composite vga vga32 waveshare cardkb m5stack tab5-keyboard tdeck keyboard tca8418 inputronic lilygo-pager-keyboard keymap rotary encoder quadrature mouse joystick pointer ft6336 gt911 mgc3130 skywriter 3d gesture airwheel input i2c sd sdmmc sdspi microsd storage oled lcd rtc pcf85063 ds3231 sensor shtc3 peripheral battery battery-adc fuel gauge max17048 bq27220 charger bq25896 axp2101 audio pwm ledc pcm1808 adc pcm5102 i2s-output es8311 es7210 esp32 dac i2s radio rfm69 rfm69h rfm95 sx1262 lr11xx lr1110 lr1120 lr1121 modem sim7670 gnss ublox mia-m10q nfc st25r3916 imu bhi260ap qmi8658 haptic drv2605 gpio expander xl9555 neopixel ws2812 rgb led strip fsk gfsk msk gmsk ook lora"
+aliases = ["devices", "drivers", "expansion-export", "ssd1683", "epaper", "e-paper", "st7305", "ili9341", "st7796", "st7789", "gc9a01", "cvbs", "pal", "vga32", "cardkb", "tdeck-keyboard", "tab5-keyboard", "keyboard", "tca8418", "inputronic-keyboard", "lilygo-pager-keyboard", "rotary-encoder", "ft6336", "gt911", "mgc3130", "skywriter", "sdmmc", "sdspi", "micro-sd", "pcf85063", "ds3231", "shtc3", "battery-adc", "max17048", "audio-pwm", "ledc-audio", "pcm1808", "i2s-adc", "pcm5102", "pcm5102a", "i2s-output", "i2s-dac", "es8311", "es7210", "esp32-dac", "rfm69", "rfm69h", "rfm95", "sx1262", "lr11xx", "lr1110", "lr1120", "lr1121", "ublox-mia-m10q", "st25r3916", "bhi260ap", "drv2605", "bq25896", "bq27220", "xl9555", "pca9535", "neopixel", "ws2812", "lora", "fsk", "gfsk", "msk", "gmsk", "ook"]
+keywords = "python lua expansion device driver category attach detach save startup export manifest snapshot custom board bindings display epaper e-paper ssd1677 ssd1683 st7305 ili9341 st7796 st7789 gc9a01 cvbs pal composite vga vga32 waveshare cardkb m5stack tab5-keyboard tdeck keyboard tca8418 inputronic lilygo-pager-keyboard keymap rotary encoder quadrature mouse joystick pointer ft6336 gt911 mgc3130 skywriter 3d gesture airwheel input i2c sd sdmmc sdspi microsd storage oled lcd rtc pcf85063 ds3231 sensor shtc3 peripheral battery battery-adc fuel gauge max17048 bq27220 charger bq25896 axp2101 audio pwm ledc pcm1808 adc pcm5102 i2s-output es8311 es7210 esp32 dac i2s radio rfm69 rfm69h rfm95 sx1262 lr11xx lr1110 lr1120 lr1121 modem sim7670 gnss ublox mia-m10q nfc st25r3916 imu bhi260ap qmi8658 haptic drv2605 gpio expander xl9555 pca9535 neopixel ws2812 rgb led strip fsk gfsk msk gmsk ook lora"
 packages_any = ["service_expansion"]
 +++
 # Expansion drivers and attached devices
@@ -89,7 +89,9 @@ attach` command and adds it once to the startup script selected by `setterm
 startup`. If the device uses a runtime bus, save that bus for startup from
 `io` first so its `expansion bus create` command appears earlier in the script.
 Compiled board devices already start automatically and do not need a saved
-command.
+command. Built-in IMUs and GNSS receivers attach in the background at boot.
+They appear in `imu list` or `gnss list` once attachment completes. On boards
+with separately switched GNSS power, use `gnss power on` after attachment.
 
 When an experimental wiring arrangement becomes permanent, export its hardware
 description instead of copying startup commands:
@@ -221,6 +223,37 @@ expansion detach battery0
 Use a high-impedance divider suitable for the expected battery voltage. The
 divided voltage must remain inside the ESP32 ADC input range.
 
+## MCP23017 GPIO expansion
+
+Attach an MCP23017 to a named I2C bus with the `mcp23017` driver. The
+`full` flavor includes this driver on compatible boards. Custom flavors
+can enable the `mcp23017` group.
+
+```text
+expansion attach mcp23017 gpiox0 i2c=i2c0 addr=0x20
+gpio list
+gpio mode gpiox0:0 in up
+gpio read gpiox0:0
+gpio write gpiox0:8 1
+```
+
+Lines 0–7 map to GPA0–GPA7 and lines 8–15 map to GPB0–GPB7. Inputs support
+`none` and `up` pull settings. GPA7 and GPB7 are output-only. By default,
+the driver starts those two lines low and leaves the other 14 lines as inputs
+with their pull-ups off. Set `direction` and `output` on attach to choose the
+initial directions and output levels. A 1 bit in `direction` selects input.
+Keep bits 7 and 15 clear. [Microchip MCP23017 data sheet](https://ww1.microchip.com/downloads/aemDocuments/documents/APID/ProductDocuments/DataSheets/MCP23017-Data-Sheet-DS20001952.pdf)
+
+`gpio write` sets the output latch and enables output. Each shell operation
+releases its line claim when it finishes and leaves the pin configuration in
+effect. Expansion drivers that accept digital controller lines can also use
+`gpiox0:<line>` in their bindings. Detach those devices before detaching
+`gpiox0`. Detaching the controller retains its pin configuration and output
+levels.
+
+Use `mcp23017-keyboard` for matrix scanning. Each attachment claims the I2C
+address, so a chip serves one mode at a time.
+
 ## GPIO keyboard matrices
 
 `gpio-matrix` scans a passive switch matrix directly using native ESP32 GPIOs.
@@ -301,8 +334,10 @@ input status
 
 Use only bindings listed by `expansion drivers` and resources shown on the
 running board. A rotary encoder decodes interrupts from its quadrature A/B
-signals and publishes Up/Down detents; wire its independent push switch through
-`gpio-keys`. A PS/2 mouse publishes relative pointer events. An analog joystick
+signals and publishes Up/Down detents. Optional `button=<gpio-or-controller:line>`
+publishes Enter when the debounced active-low switch is released; controller
+lines require an external pull-up. Use `gpio-keys` for separate key mappings.
+A PS/2 mouse publishes relative pointer events. An analog joystick
 consumes two scalar streams and publishes axes, never keys.
 Foreground Python and Lua applications receive those pointer, axis, and gesture events
 through `solaros.input`; use `solaros.tui.getch()` for keyboard characters.
@@ -528,6 +563,16 @@ The graphics canvas is 240x240. Pixels outside the circular viewing area,
 including the canvas corners, are physically hidden; keep essential content
 inside the circle. The normal display service provides text, indexed color,
 RGB565 frames, rotation, and display-session routing.
+
+## ILI9488 SPI displays
+
+`ili9488` supports 320x480 color TFT panels such as the LCDWIKI MSP3520. Attach
+the screen independently of its touch controller and SD slot, using a named SPI
+bus and separate chip selects. It is included in `full` and available through
+the `ili9488` group in custom flavors. See [ILI9488 SPI displays](ili9488.md)
+for bindings, orientation, color order, and wiring. The separate
+[XPT2046 driver](xpt2046.md) binds resistive touch to the selected display,
+with its own chip select, sampling clock, and saved calibration.
 
 ## Display Link Protocol over streams
 

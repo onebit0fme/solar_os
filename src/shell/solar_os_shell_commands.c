@@ -42,13 +42,13 @@
 #include "solar_os_display.h"
 #include "solar_os_backlight.h"
 #include "solar_os_display_layout.h"
+#include "solar_os_font_packs.h"
 #include "solar_os_fonts.h"
 #include "solar_os_identity.h"
 #include "solar_os_input.h"
 #include "solar_os_jobs.h"
 #include "solar_os_log.h"
 #include "solar_os_memory.h"
-#include "solar_os_task.h"
 #if SOLAR_OS_PACKAGE_SERVICE_OTA
 #include "solar_os_ota.h"
 #endif
@@ -74,7 +74,7 @@
 #include "solar_os_time.h"
 #include "solar_os_transfer.h"
 #if SOLAR_OS_PACKAGE_SERVICE_OTA
-#include "solar_os_wifi.h"
+#include "solar_os_network.h"
 #endif
 
 #define XFER_DELAY_MAX_MS 60000U
@@ -87,12 +87,6 @@
 #define LOG_SHOW_DEFAULT 40
 #define OTA_PROGRESS_BAR_WIDTH 24
 #define OTA_PROGRESS_STEP_BYTES (64U * 1024U)
-#define OTA_CHECK_TASK_STACK 16384
-#define OTA_UPGRADE_TASK_STACK 16384
-SOLAR_OS_TASK_REQUIRE_FOREGROUND_STACK(OTA_CHECK_TASK_STACK);
-SOLAR_OS_TASK_REQUIRE_FOREGROUND_STACK(OTA_UPGRADE_TASK_STACK);
-#define OTA_CHECK_WAIT_MS 100U
-#define OTA_UPGRADE_WAIT_MS 100U
 
 #ifndef SOLAR_OS_VERSION
 #define SOLAR_OS_VERSION "0.0.0"
@@ -272,6 +266,7 @@ static void display_print_usage(solar_os_shell_io_t *term)
     solar_os_shell_io_writeln(term, "  display [list]");
     solar_os_shell_io_writeln(term, "  display orientation <target> [0|90|180|270]");
     solar_os_shell_io_writeln(term, "  display scale <target> [1..4]");
+    solar_os_shell_io_writeln(term, "  display canvas <target> [default|full|x y width height]");
     solar_os_shell_io_writeln(term, "  display layouts");
     solar_os_shell_io_writeln(term, "  display test <target>");
     solar_os_shell_io_writeln(term, "  display mode <target> [mode]");
@@ -390,8 +385,7 @@ static void display_print_layout_error(solar_os_shell_io_t *term,
                              solar_os_shell_error_text(err));
 }
 
-static void display_cmd_join(solar_os_context_t *ctx,
-                             solar_os_shell_io_t *term,
+static void display_cmd_join(solar_os_shell_io_t *term,
                              int argc,
                              char **argv)
 {
@@ -407,35 +401,22 @@ static void display_cmd_join(solar_os_context_t *ctx,
         return;
     }
     char busy_owner[SOLAR_OS_DISPLAY_TARGET_OWNER_MAX];
-    esp_err_t err = solar_os_display_layout_join(
-        argv[2], axis, (size_t)(argc - 4), (const char *const *)&argv[4],
-        busy_owner, sizeof(busy_owner));
+    const solar_os_display_layout_request_v1_t request = {
+        .kind = SOLAR_OS_DISPLAY_LAYOUT_JOIN, .axis = axis, .name = argv[2],
+        .member_count = (size_t)(argc - 4), .members = (const char *const *)&argv[4],
+    };
+    const esp_err_t err = solar_os_sessions_create_display_layout(&request, busy_owner, sizeof(busy_owner));
     if (err != ESP_OK) {
         display_print_layout_error(term, "join", err, busy_owner);
         return;
     }
-    for (int i = 4; i < argc; i++) {
-        if (!solar_os_sessions_builtin_shell_uses_display(ctx, argv[i])) {
-            continue;
-        }
-        err = solar_os_sessions_rebind_builtin_shell_display(
-            ctx, argv[i], argv[2]);
-        if (err != ESP_OK) {
-            (void)solar_os_display_layout_unjoin(argv[2]);
-            display_print_layout_error(term, "join session handoff", err,
-                                       NULL);
-            return;
-        }
-        break;
-    }
-    solar_os_display_target_t target;
+    solar_os_display_target_t target = {0};
     (void)solar_os_display_find_target(argv[2], &target);
     solar_os_shell_io_printf(term, "display join: %s %ux%u\n", argv[2],
                              (unsigned)target.width, (unsigned)target.height);
 }
 
-static void display_cmd_split(solar_os_context_t *ctx,
-                              solar_os_shell_io_t *term,
+static void display_cmd_split(solar_os_shell_io_t *term,
                               int argc,
                               char **argv)
 {
@@ -451,24 +432,18 @@ static void display_cmd_split(solar_os_context_t *ctx,
         return;
     }
     char busy_owner[SOLAR_OS_DISPLAY_TARGET_OWNER_MAX];
-    esp_err_t err = solar_os_display_layout_split(
-        argv[2], axis, argv[4], argv[5], busy_owner, sizeof(busy_owner));
+    const char *const members[] = {argv[4], argv[5]};
+    const solar_os_display_layout_request_v1_t request = {
+        .kind = SOLAR_OS_DISPLAY_LAYOUT_SPLIT, .axis = axis, .name = argv[2],
+        .member_count = 2, .members = members,
+    };
+    const esp_err_t err = solar_os_sessions_create_display_layout(&request, busy_owner, sizeof(busy_owner));
     if (err != ESP_OK) {
         display_print_layout_error(term, "split", err, busy_owner);
         return;
     }
-    if (solar_os_sessions_builtin_shell_uses_display(ctx, argv[2])) {
-        err = solar_os_sessions_rebind_builtin_shell_display(
-            ctx, argv[2], argv[4]);
-        if (err != ESP_OK) {
-            (void)solar_os_display_layout_unsplit(argv[2]);
-            display_print_layout_error(term, "split session handoff", err,
-                                       NULL);
-            return;
-        }
-    }
-    solar_os_display_target_t first;
-    solar_os_display_target_t second;
+    solar_os_display_target_t first = {0};
+    solar_os_display_target_t second = {0};
     (void)solar_os_display_find_target(argv[4], &first);
     (void)solar_os_display_find_target(argv[5], &second);
     solar_os_shell_io_printf(term,
@@ -478,25 +453,7 @@ static void display_cmd_split(solar_os_context_t *ctx,
                              (unsigned)second.width, (unsigned)second.height);
 }
 
-static bool display_find_layout(solar_os_display_layout_kind_t kind,
-                                const char *name,
-                                solar_os_display_layout_info_t *info)
-{
-    if (name == NULL || info == NULL) {
-        return false;
-    }
-    const size_t count = solar_os_display_layout_count();
-    for (size_t i = 0U; i < count; i++) {
-        if (solar_os_display_layout_get(i, info) && info->kind == kind &&
-            strcmp(info->name, name) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static void display_cmd_destroy_layout(solar_os_context_t *ctx,
-                                       solar_os_shell_io_t *term,
+static void display_cmd_destroy_layout(solar_os_shell_io_t *term,
                                        int argc,
                                        char **argv,
                                        bool split)
@@ -505,68 +462,15 @@ static void display_cmd_destroy_layout(solar_os_context_t *ctx,
         display_print_usage(term);
         return;
     }
-    solar_os_display_layout_info_t info;
     const solar_os_display_layout_kind_t kind = split ?
         SOLAR_OS_DISPLAY_LAYOUT_SPLIT : SOLAR_OS_DISPLAY_LAYOUT_JOIN;
-    const bool found = display_find_layout(kind, argv[2], &info);
-    const char *handoff_from = NULL;
-    if (found) {
-        for (size_t i = 0U; i < info.logical_count; i++) {
-            if (solar_os_sessions_builtin_shell_uses_display(
-                    ctx, info.logical[i])) {
-                handoff_from = info.logical[i];
-                break;
-            }
-        }
-    }
-
-    char handoff_to[SOLAR_OS_DISPLAY_TARGET_NAME_MAX] = {0};
-    if (handoff_from != NULL) {
-        (void)solar_os_sessions_builtin_display_base(
-            ctx, handoff_to, sizeof(handoff_to));
-        bool base_is_backing = false;
-        for (size_t i = 0U; i < info.backing_count; i++) {
-            if (strcmp(info.backing[i], handoff_to) == 0) {
-                base_is_backing = true;
-                break;
-            }
-        }
-        if (!base_is_backing && info.backing_count > 0U) {
-            strlcpy(handoff_to, info.backing[0], sizeof(handoff_to));
-        }
-        solar_os_display_target_t target;
-        if (handoff_to[0] == '\0' ||
-            !solar_os_display_find_target(handoff_to, &target) ||
-            !target.ready || target.u8g2 == NULL) {
-            display_print_layout_error(term,
-                                       split ? "unsplit" : "unjoin",
-                                       ESP_ERR_INVALID_STATE,
-                                       NULL);
-            return;
-        }
-    }
-
-    esp_err_t err = split ? solar_os_display_layout_unsplit(argv[2]) :
-        solar_os_display_layout_unjoin(argv[2]);
+    const char *operation = split ? "unsplit" : "unjoin";
+    const esp_err_t err = solar_os_sessions_remove_display_layout(kind, argv[2]);
     if (err != ESP_OK) {
-        display_print_layout_error(term, split ? "unsplit" : "unjoin", err,
-                                   NULL);
+        display_print_layout_error(term, operation, err, NULL);
         return;
     }
-    if (handoff_from != NULL) {
-        err = solar_os_sessions_rebind_builtin_shell_display(
-            ctx, handoff_from, handoff_to);
-        if (err != ESP_OK) {
-            display_print_layout_error(term,
-                                       split ? "unsplit session handoff" :
-                                               "unjoin session handoff",
-                                       err,
-                                       NULL);
-            return;
-        }
-    }
-    solar_os_shell_io_printf(term, "display %s: %s removed\n",
-                             split ? "unsplit" : "unjoin", argv[2]);
+    solar_os_shell_io_printf(term, "display %s: %s removed\n", operation, argv[2]);
 }
 
 static void display_draw_test_pattern(u8g2_t *u8g2, const char *name)
@@ -657,9 +561,10 @@ static void display_cmd_mode(solar_os_shell_io_t *term, int argc, char **argv)
         return;
     }
 
-    const char *current = NULL;
-    const char *values = NULL;
-    esp_err_t err = solar_os_display_get_controller_mode(argv[2], &current, &values);
+    char current[SOLAR_OS_DISPLAY_MODE_TEXT_MAX];
+    char values[SOLAR_OS_DISPLAY_MODE_CHOICES_MAX];
+    esp_err_t err = solar_os_display_get_controller_mode(argv[2], argc == 3 ? current : NULL,
+                                                         sizeof(current), values, sizeof(values));
     if (err == ESP_ERR_NOT_FOUND) {
         solar_os_shell_io_printf(term, "display mode: %s not found\n", argv[2]);
         return;
@@ -678,9 +583,9 @@ static void display_cmd_mode(solar_os_shell_io_t *term, int argc, char **argv)
 
     if (argc == 3) {
         solar_os_shell_io_write(term, "mode: ");
-        solar_os_shell_io_writeln(term, current != NULL ? current : "unknown");
+        solar_os_shell_io_writeln(term, current);
         solar_os_shell_io_write(term, "values: ");
-        solar_os_shell_io_writeln(term, values != NULL ? values : "-");
+        solar_os_shell_io_writeln(term, values);
         return;
     }
 
@@ -688,7 +593,7 @@ static void display_cmd_mode(solar_os_shell_io_t *term, int argc, char **argv)
     if (err == ESP_ERR_NOT_FOUND) {
         solar_os_shell_io_printf(term, "display mode: unknown mode %s\n", argv[3]);
         solar_os_shell_io_write(term, "values: ");
-        solar_os_shell_io_writeln(term, values != NULL ? values : "-");
+        solar_os_shell_io_writeln(term, values);
         return;
     }
     if (err != ESP_OK) {
@@ -710,12 +615,8 @@ static bool display_relax_cancel_key(void *user)
     uint8_t chars[16];
     size_t count = 0;
     do {
-        if (solar_os_shell_io_kind(term) == SOLAR_OS_SHELL_IO_KIND_PORT) {
-            if (solar_os_port_read(&term->port, chars, sizeof(chars), 0, &count) != ESP_OK)
-                return true;
-        } else {
-            count = solar_os_input_read_chars((char *)chars, sizeof(chars));
-        }
+        if (solar_os_shell_io_poll_input(term, chars, sizeof(chars), &count) != ESP_OK)
+            return true;
         for (size_t i = 0; i < count; ++i) {
             if (chars[i] == SOLAR_OS_KEY_APP_EXIT || chars[i] == 0x1d ||
                 chars[i] == 0x03 || chars[i] == SOLAR_OS_KEY_ESCAPE) return true;
@@ -781,6 +682,49 @@ static void display_cmd_relax(solar_os_context_t *ctx, solar_os_shell_io_t *term
                              result.cancelled ? "stopped" : "done", (unsigned)result.cycles);
 }
 
+static void display_cmd_canvas(solar_os_shell_io_t *term, int argc, char **argv)
+{
+    const char *usage = "display canvas <target> [default|full|x y width height]";
+    if (argc != 3 && argc != 4 && argc != 7) {
+        solar_os_shell_io_printf(term, "usage: %s\n", usage);
+        return;
+    }
+    solar_os_display_target_t target;
+    if (!solar_os_display_find_target(argv[2], &target)) {
+        solar_os_shell_diag_esp(term, "display canvas", ESP_ERR_NOT_FOUND, NULL, NULL);
+        return;
+    }
+    if (argc > 3) {
+        solar_os_display_rect_t canvas = target.panel;
+        bool reset = false;
+        if (argc == 4) {
+            reset = strcmp(argv[3], "default") == 0;
+            if (!reset && strcmp(argv[3], "full") != 0) {
+                solar_os_shell_io_printf(term, "usage: %s\n", usage);
+                return;
+            }
+        } else {
+            size_t values[4];
+            for (size_t i = 0; i < 4; i++) {
+                if (!parse_size_arg(argv[i+3], i < 2 ? 0 : 1, UINT16_MAX, &values[i])) {
+                    solar_os_shell_io_printf(term, "usage: %s\n", usage);
+                    return;
+                }
+            }
+            canvas = (solar_os_display_rect_t){values[0], values[1], values[2], values[3]};
+        }
+        const esp_err_t err = solar_os_sessions_set_display_canvas(argv[2], reset ? NULL : &canvas);
+        if (err != ESP_OK) {
+            solar_os_shell_diag_esp(term, "display canvas", err, NULL, NULL);
+            return;
+        }
+        (void)solar_os_display_find_target(argv[2], &target);
+    }
+    solar_os_shell_io_printf(term, "%s panel: %dx%d\ncanvas: x=%d y=%d width=%d height=%d (temporary)\n",
+        target.name, target.panel.width, target.panel.height,
+        target.canvas.x, target.canvas.y, target.canvas.width, target.canvas.height);
+}
+
 static void display_cmd_geometry(solar_os_shell_io_t *term, int argc, char **argv, bool save)
 {
     const bool orientation = strcmp(argv[1], "orientation") == 0;
@@ -823,6 +767,11 @@ void solar_os_shell_cmd_display(solar_os_context_t *ctx, int argc, char **argv)
 {
     solar_os_shell_io_t *term = terminal(ctx);
 
+    if (argc >= 2 && strcmp(argv[1], "canvas") == 0) {
+        display_cmd_canvas(term, argc, argv);
+        return;
+    }
+
     if (argc >= 2 && (strcmp(argv[1], "orientation") == 0 || strcmp(argv[1], "scale") == 0)) {
         display_cmd_geometry(term, argc, argv, false);
         return;
@@ -849,19 +798,19 @@ void solar_os_shell_cmd_display(solar_os_context_t *ctx, int argc, char **argv)
         return;
     }
     if (argc >= 2 && strcmp(argv[1], "join") == 0) {
-        display_cmd_join(ctx, term, argc, argv);
+        display_cmd_join(term, argc, argv);
         return;
     }
     if (argc >= 2 && strcmp(argv[1], "split") == 0) {
-        display_cmd_split(ctx, term, argc, argv);
+        display_cmd_split(term, argc, argv);
         return;
     }
     if (argc >= 2 && strcmp(argv[1], "unjoin") == 0) {
-        display_cmd_destroy_layout(ctx, term, argc, argv, false);
+        display_cmd_destroy_layout(term, argc, argv, false);
         return;
     }
     if (argc >= 2 && strcmp(argv[1], "unsplit") == 0) {
-        display_cmd_destroy_layout(ctx, term, argc, argv, true);
+        display_cmd_destroy_layout(term, argc, argv, true);
         return;
     }
 
@@ -926,15 +875,13 @@ static void ota_print_status(solar_os_shell_io_t *term)
     ota_print_partition(term, "Next update", &status.next_update);
 }
 
-static bool ota_wifi_ready(solar_os_shell_io_t *term)
+static bool ota_network_ready(solar_os_shell_io_t *term)
 {
-    solar_os_wifi_status_t wifi;
-    solar_os_wifi_get_status(&wifi);
-    if (wifi.started && wifi.connected && wifi.has_ip) {
+    if (solar_os_network_path_get_preferred(NULL)) {
         return true;
     }
 
-    solar_os_shell_io_writeln(term, "ota: wifi not connected");
+    solar_os_shell_io_writeln(term, "ota: network not connected");
     return false;
 }
 
@@ -1011,18 +958,6 @@ typedef struct {
     uint32_t next_bytes;
     bool last_known;
 } ota_shell_progress_t;
-
-typedef struct {
-    ota_shell_progress_t progress;
-    esp_err_t result;
-    volatile bool done;
-} ota_upgrade_worker_t;
-
-typedef struct {
-    solar_os_ota_check_result_t *check;
-    esp_err_t result;
-    volatile bool done;
-} ota_check_worker_t;
 
 static const char *ota_stage_name(solar_os_ota_progress_stage_t stage)
 {
@@ -1174,115 +1109,6 @@ static void ota_shell_progress_cb(const solar_os_ota_progress_t *progress, void 
     }
 }
 
-static void ota_upgrade_task(void *arg)
-{
-    ota_upgrade_worker_t *worker = (ota_upgrade_worker_t *)arg;
-    if (worker != NULL) {
-        worker->result = solar_os_ota_upgrade(ota_shell_progress_cb, &worker->progress);
-        SOLAR_OS_LOGI("solar_os_shell",
-                      "OTA upgrade task stopped stack_min_free=%u bytes",
-                      (unsigned)uxTaskGetStackHighWaterMark(NULL));
-        worker->done = true;
-    }
-    solar_os_task_delete_internal(NULL);
-}
-
-static void ota_check_task(void *arg)
-{
-    ota_check_worker_t *worker = (ota_check_worker_t *)arg;
-    if (worker != NULL) {
-        worker->result = solar_os_ota_check(worker->check);
-        SOLAR_OS_LOGI("solar_os_shell",
-                      "OTA check task stopped stack_min_free=%u bytes",
-                      (unsigned)uxTaskGetStackHighWaterMark(NULL));
-        worker->done = true;
-    }
-    solar_os_task_delete_internal(NULL);
-}
-
-static esp_err_t ota_run_check_worker(solar_os_ota_check_result_t *result)
-{
-    if (result == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    ota_check_worker_t worker = {
-        .check = result,
-        .result = ESP_FAIL,
-        .done = false,
-    };
-
-    TaskHandle_t task = NULL;
-    if (solar_os_task_create_pinned_internal(ota_check_task,
-                                             "ota_check",
-                                             OTA_CHECK_TASK_STACK,
-                                             &worker,
-                                             tskIDLE_PRIORITY + 2,
-                                             &task,
-                                             tskNO_AFFINITY,
-                                             SOLAR_OS_TASK_ROLE_FOREGROUND) != pdPASS) {
-        SOLAR_OS_LOGW("solar_os_shell",
-                      "OTA check task create failed stack=%u internal_free=%u "
-                      "internal_largest=%u",
-                      (unsigned)OTA_CHECK_TASK_STACK,
-                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-        return ESP_ERR_NO_MEM;
-    }
-
-    TickType_t wait_ticks = pdMS_TO_TICKS(OTA_CHECK_WAIT_MS);
-    if (wait_ticks == 0) {
-        wait_ticks = 1;
-    }
-    while (!worker.done) {
-        vTaskDelay(wait_ticks);
-    }
-
-    return worker.result;
-}
-
-static esp_err_t ota_run_upgrade_worker(ota_shell_progress_t *progress)
-{
-    if (progress == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    ota_upgrade_worker_t worker = {
-        .progress = *progress,
-        .result = ESP_FAIL,
-        .done = false,
-    };
-
-    TaskHandle_t task = NULL;
-    if (solar_os_task_create_pinned_internal(ota_upgrade_task,
-                                             "ota_upgrade",
-                                             OTA_UPGRADE_TASK_STACK,
-                                             &worker,
-                                             tskIDLE_PRIORITY + 2,
-                                             &task,
-                                             tskNO_AFFINITY,
-                                             SOLAR_OS_TASK_ROLE_FOREGROUND) != pdPASS) {
-        SOLAR_OS_LOGW("solar_os_shell",
-                      "OTA upgrade task create failed stack=%u internal_free=%u "
-                      "internal_largest=%u",
-                      (unsigned)OTA_UPGRADE_TASK_STACK,
-                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-        return ESP_ERR_NO_MEM;
-    }
-
-    TickType_t wait_ticks = pdMS_TO_TICKS(OTA_UPGRADE_WAIT_MS);
-    if (wait_ticks == 0) {
-        wait_ticks = 1;
-    }
-    while (!worker.done) {
-        vTaskDelay(wait_ticks);
-    }
-
-    *progress = worker.progress;
-    return worker.result;
-}
-
 static bool ota_parse_slot(const char *text, uint8_t *slot)
 {
     if (text == NULL || slot == NULL) {
@@ -1322,7 +1148,7 @@ void solar_os_shell_cmd_ota(solar_os_context_t *ctx, int argc, char **argv)
             solar_os_shell_diag_unexpected(term, "ota check", argv[2], "ota check");
             return;
         }
-        if (!ota_wifi_ready(term)) {
+        if (!ota_network_ready(term)) {
             return;
         }
 
@@ -1342,7 +1168,7 @@ void solar_os_shell_cmd_ota(solar_os_context_t *ctx, int argc, char **argv)
         result->status_code = -1;
         solar_os_shell_io_writeln(term, "ota: checking");
         solar_os_shell_io_flush(term);
-        const esp_err_t err = ota_run_check_worker(result);
+        const esp_err_t err = solar_os_ota_check(result);
         if (err == ESP_OK) {
             ota_print_check_result(term, result);
         } else if (err == ESP_ERR_NOT_FOUND &&
@@ -1371,7 +1197,7 @@ void solar_os_shell_cmd_ota(solar_os_context_t *ctx, int argc, char **argv)
             solar_os_shell_diag_unexpected(term, "ota upgrade", argv[2], "ota upgrade");
             return;
         }
-        if (!ota_wifi_ready(term)) {
+        if (!ota_network_ready(term)) {
             return;
         }
 
@@ -1381,7 +1207,7 @@ void solar_os_shell_cmd_ota(solar_os_context_t *ctx, int argc, char **argv)
             .last_stage = SOLAR_OS_OTA_PROGRESS_CONNECTING,
             .last_percent = 255,
         };
-        const esp_err_t err = ota_run_upgrade_worker(&progress);
+        const esp_err_t err = solar_os_ota_upgrade(ota_shell_progress_cb, &progress);
         if (progress.row_valid) {
             const size_t rows = solar_os_shell_io_rows(term);
             solar_os_shell_io_set_cursor(term,
@@ -1530,12 +1356,10 @@ void solar_os_shell_cmd_identity(solar_os_context_t *ctx, int argc, char **argv)
     solar_os_shell_io_t *term = terminal(ctx);
 
     if (argc == 1 || (argc == 2 && strcmp(argv[1], "status") == 0)) {
-        char user[SOLAR_OS_IDENTITY_USER_MAX];
-        char hostname[SOLAR_OS_IDENTITY_HOSTNAME_MAX];
-        solar_os_identity_get_user(user, sizeof(user));
-        solar_os_identity_get_hostname(hostname, sizeof(hostname));
-        solar_os_shell_io_printf(term, "User: %s\n", user);
-        solar_os_shell_io_printf(term, "Hostname: %s\n", hostname);
+        solar_os_identity_v1_t identity;
+        solar_os_identity_get(&identity);
+        solar_os_shell_io_printf(term, "User: %s\n", identity.user);
+        solar_os_shell_io_printf(term, "Hostname: %s\n", identity.hostname);
         return;
     }
 
@@ -1625,7 +1449,7 @@ static void job_print_status(solar_os_shell_io_t *term,
     if (status->state == SOLAR_OS_JOB_RUNNING) {
         solar_os_shell_io_table_printf_bold(term,
                                       format,
-                                      status->name != NULL ? status->name : "?",
+                                      status->name[0] ? status->name : "?",
                                       solar_os_job_state_name(status->state),
                                       stack_bytes,
                                       solar_os_job_kind_name(status->kind),
@@ -1635,7 +1459,7 @@ static void job_print_status(solar_os_shell_io_t *term,
     } else {
         solar_os_shell_io_table_printf(term,
                                  format,
-                                 status->name != NULL ? status->name : "?",
+                                 status->name[0] ? status->name : "?",
                                  solar_os_job_state_name(status->state),
                                  stack_bytes,
                                  solar_os_job_kind_name(status->kind),
@@ -1659,12 +1483,12 @@ static void job_print_status(solar_os_shell_io_t *term,
 
     solar_os_shell_io_table_printf(term,
                              "  summary: %s\n",
-                             status->summary != NULL ? status->summary : "job");
+                             status->summary[0] ? status->summary : "job");
     solar_os_shell_io_table_printf(term,
                              "  owner: %s\n",
                              status->owner[0] != '\0' ? status->owner : "-");
     solar_os_job_inspection_t inspection;
-    if (status->name != NULL &&
+    if (status->name[0] &&
         solar_os_jobs_inspect_by_name(status->name, &inspection)) {
         solar_os_shell_io_table_printf(
             term,
@@ -1753,7 +1577,7 @@ static bool job_print_single_port_error(solar_os_shell_io_t *term,
         if (owner_is_job) {
             solar_os_shell_io_printf(term,
                                      "job start failed: job %s owns %s\n",
-                                     owner_job.name != NULL ? owner_job.name : "?",
+                                     owner_job.name[0] ? owner_job.name : "?",
                                      info.name);
         } else {
             solar_os_shell_io_printf(term,
@@ -1863,8 +1687,8 @@ void solar_os_shell_cmd_job(solar_os_context_t *ctx, int argc, char **argv)
         }
         solar_os_shell_io_table_writeln(term, "NAME         STATE    STACK KIND        EVT  TICKS RES");
         job_print_status(term, &status, true);
-        if (status.detail != NULL) {
-            status.detail(ctx);
+        if (status.has_detail) {
+            (void)solar_os_jobs_print_detail(ctx, status.name);
         }
         return;
     }
@@ -1949,8 +1773,15 @@ void solar_os_shell_cmd_job(solar_os_context_t *ctx, int argc, char **argv)
             return;
         } else if (err == ESP_ERR_NOT_FOUND) {
             solar_os_job_status_t status;
+            char error_detail[SOLAR_OS_JOB_ERROR_DETAIL_MAX];
             if (!solar_os_jobs_get_by_name(argv[2], &status)) {
                 solar_os_shell_io_printf(term, "job: not found: %s\n", argv[2]);
+            } else if (solar_os_jobs_get_error_detail(argv[2],
+                                                      error_detail,
+                                                      sizeof(error_detail))) {
+                solar_os_shell_io_printf(term,
+                                         "job start failed: %s\n",
+                                         error_detail);
             } else {
                 solar_os_shell_io_printf(term,
                                          "job start failed: not found\n");
@@ -2013,22 +1844,22 @@ static void setterm_print_usage(solar_os_shell_io_t *term)
 {
     solar_os_shell_io_writeln(term, "usage:");
     solar_os_shell_io_writeln(term, "  setterm");
-    solar_os_shell_io_writeln(term, "  setterm --display <target> [orientation|scale|font|textsize|palette|statusbar] [value]");
+    solar_os_shell_io_writeln(term, "  setterm --display <target> [orientation|scale|font|textsize|statusbar] [value]");
     solar_os_shell_io_writeln(term, "  setterm scale [1..4]");
     solar_os_shell_io_writeln(term, "  setterm orientation [0|90|180|270]");
-    solar_os_shell_io_writeln(term, "  setterm font [mono|compact]");
-    solar_os_shell_io_writeln(term, "  setterm textsize [8|10|12|14|16|18|20]");
+    solar_os_shell_io_writeln(term, "  setterm font [mono|compact|load <pack>|unload <pack>]");
+    solar_os_shell_io_writeln(term, "  setterm textsize [5|7|8|10|12|14|16|18|20]");
     solar_os_shell_io_writeln(term, "  setterm cursor [block|underscore] [blink|steady]");
-    solar_os_shell_io_writeln(term, "  setterm palette [normal|inverted]");
     solar_os_shell_io_writeln(term, "  setterm foreground [#RRGGBB]");
     solar_os_shell_io_writeln(term, "  setterm background [#RRGGBB]");
     solar_os_shell_io_writeln(term, "  setterm statusbar [show|hide]");
+    solar_os_shell_io_writeln(term, "  setterm show_splash [default|on|off]");
     solar_os_shell_io_writeln(term, "  setterm brightness [0..100]");
     solar_os_shell_io_writeln(term, "  setterm backlight [0..100|follow]");
     solar_os_shell_io_writeln(term, "  setterm profile [vt100|ansi|dumb]");
     solar_os_shell_io_writeln(term, "  setterm charset [utf8|ascii]");
+    solar_os_shell_io_writeln(term, "  setterm keyboard [<layout>[,<layout>...]]");
 #if SOLAR_OS_PACKAGE_SERVICE_BLE
-    solar_os_shell_io_writeln(term, "  setterm keyboard [us|de]");
     solar_os_shell_io_writeln(term, "  setterm ble [default|on|off]");
 #endif
     solar_os_shell_io_writeln(term, "  setterm powerkey [short|long] [default|off|enter|app-exit|sleep|suspend|deepsleep|shutdown|ble-pair]");
@@ -2038,6 +1869,75 @@ static void setterm_print_usage(solar_os_shell_io_t *term)
 #if SOLAR_OS_PACKAGE_SERVICE_OTA
     solar_os_shell_io_writeln(term, "  setterm otaurl [url]");
 #endif
+}
+
+static void setterm_font_pack_list_cb(const char *name, void *ctx)
+{
+    solar_os_shell_io_t *term = ctx;
+    solar_os_shell_io_printf(term, " %s", name);
+}
+
+static void setterm_font_packs_status(solar_os_shell_io_t *term)
+{
+    const size_t loaded = solar_os_font_pack_count();
+    if (loaded == 0) {
+        solar_os_shell_io_writeln(term, "font packs: none loaded");
+    }
+    for (size_t i = 0; i < loaded; i++) {
+        solar_os_font_pack_info_t info;
+        if (solar_os_font_pack_get(i, &info)) {
+            solar_os_shell_io_printf(term,
+                                     "font pack: %s, %u of %u faces, %u bytes%s\n",
+                                     info.name,
+                                     (unsigned)info.faces_loaded,
+                                     (unsigned)info.faces_total,
+                                     (unsigned)info.bytes,
+                                     info.reduced ? " (reduced: no PSRAM)" : "");
+        }
+    }
+    solar_os_shell_io_writeln(term, "available packs:");
+    char dir[SOLAR_OS_STORAGE_PATH_MAX];
+    if (solar_os_font_pack_dir(dir, sizeof(dir)) == ESP_OK) {
+        solar_os_shell_io_printf(term, " in %s:", dir);
+    }
+    if (solar_os_font_pack_list_files(setterm_font_pack_list_cb, term) != ESP_OK) {
+        solar_os_shell_io_writeln(term, " none (no fonts directory)");
+        return;
+    }
+    solar_os_shell_io_writeln(term, "");
+}
+
+/* setterm font load|unload <pack>: the pack's glyphs fill in for characters
+ * the built-in faces lack. The loaded set is saved and restored at boot. */
+static void setterm_font_pack_command(solar_os_shell_io_t *term, int argc, char **argv)
+{
+    static const char *const usage = "setterm font [load <pack>|unload <pack>]";
+    if (argc != 4) {
+        solar_os_shell_diag_missing(term, "setterm font", "pack", usage);
+        return;
+    }
+    const bool load = strcmp(argv[2], "load") == 0;
+    if (!solar_os_font_pack_name_valid(argv[3])) {
+        solar_os_shell_diag_invalid(term, "setterm font", "pack", argv[3],
+                                    "lowercase letters, digits, - and _ (up to 15)", usage, false);
+        return;
+    }
+    esp_err_t err = load ? solar_os_font_pack_load(argv[3]) : solar_os_font_pack_unload(argv[3]);
+    if (err == ESP_ERR_NOT_FOUND) {
+        solar_os_shell_io_printf(term,
+                                 load ? "font pack %s: not found in the fonts directory\n"
+                                      : "font pack %s: not loaded\n",
+                                 argv[3]);
+        return;
+    }
+    if (err == ESP_OK) {
+        err = solar_os_font_pack_save_selection();
+    }
+    if (err != ESP_OK) {
+        solar_os_shell_io_printf(term, "font pack %s: %s\n", argv[3], solar_os_shell_error_text(err));
+        return;
+    }
+    solar_os_shell_io_printf(term, "font pack %s: %s\n", argv[3], load ? "loaded" : "unloaded");
 }
 
 static void setterm_print_save_result(solar_os_shell_io_t *term,
@@ -2113,7 +2013,6 @@ static bool setterm_display_setting(const char *setting)
          strcmp(setting, "scale") == 0 ||
          strcmp(setting, "font") == 0 ||
          strcmp(setting, "textsize") == 0 ||
-         strcmp(setting, "palette") == 0 ||
          strcmp(setting, "statusbar") == 0);
 }
 
@@ -2131,8 +2030,6 @@ static void setterm_print_display_profile(
     solar_os_shell_io_printf(
         term, "textsize: %s\n",
         solar_os_terminal_text_size_name(profile->text_size));
-    solar_os_shell_io_printf(term, "palette: %s\n",
-                             profile->palette_inverted ? "inverted" : "normal");
     solar_os_shell_io_printf(term, "statusbar: %s\n",
                              profile->status_bar_visible ? "show" : "hide");
 }
@@ -2217,7 +2114,7 @@ void solar_os_shell_cmd_setterm(solar_os_context_t *ctx, int argc, char **argv)
             solar_os_shell_diag_missing(term,
                                         "setterm --display",
                                         "display target",
-                                        "setterm --display <target> [orientation|scale|font|textsize|palette|statusbar] [value]");
+                                        "setterm --display <target> [orientation|scale|font|textsize|statusbar] [value]");
             return;
         }
         display_target = argv[2];
@@ -2248,7 +2145,7 @@ void solar_os_shell_cmd_setterm(solar_os_context_t *ctx, int argc, char **argv)
                 argv[1]);
             solar_os_shell_io_writeln(
                 term,
-                "values: orientation scale font textsize palette statusbar");
+                "values: orientation scale font textsize statusbar");
             return;
         }
     }
@@ -2282,18 +2179,23 @@ void solar_os_shell_cmd_setterm(solar_os_context_t *ctx, int argc, char **argv)
                                              display_profile.font :
                                              solar_os_terminal_font(display)));
             solar_os_shell_io_writeln(term, "values: mono compact");
+            setterm_font_packs_status(term);
+            return;
+        }
+        if (argc >= 3 && (strcmp(argv[2], "load") == 0 || strcmp(argv[2], "unload") == 0)) {
+            setterm_font_pack_command(term, argc, argv);
             return;
         }
         if (argc != 3) {
             solar_os_shell_diag_unexpected(term, "setterm font", argv[3],
-                                           "setterm font [mono|compact]");
+                                           "setterm font [mono|compact|load <pack>|unload <pack>]");
             return;
         }
 
         solar_os_terminal_font_t font;
         if (!solar_os_terminal_parse_font(argv[2], &font)) {
             solar_os_shell_diag_invalid(term, "setterm font", "font", argv[2],
-                                        "mono or compact", "setterm font [mono|compact]", false);
+                                        "mono, compact, load or unload", "setterm font [mono|compact|load <pack>|unload <pack>]", false);
             return;
         }
 
@@ -2319,20 +2221,20 @@ void solar_os_shell_cmd_setterm(solar_os_context_t *ctx, int argc, char **argv)
                     display_target != NULL ?
                         display_profile.text_size :
                         solar_os_terminal_text_size(display)));
-            solar_os_shell_io_writeln(term, "values: 10 12 14 16 18 20");
+            solar_os_shell_io_writeln(term, "values: 5 7 8 10 12 14 16 18 20");
             return;
         }
         if (argc != 3) {
             solar_os_shell_diag_unexpected(term, "setterm textsize", argv[3],
-                                           "setterm textsize [8|10|12|14|16|18|20]");
+                                           "setterm textsize [5|7|8|10|12|14|16|18|20]");
             return;
         }
 
         solar_os_terminal_text_size_t text_size;
         if (!solar_os_terminal_parse_text_size(argv[2], &text_size)) {
             solar_os_shell_diag_invalid(term, "setterm textsize", "size", argv[2],
-                                        "8, 10, 12, 14, 16, 18, or 20",
-                                        "setterm textsize [8|10|12|14|16|18|20]", false);
+                                        "5, 7, 8, 10, 12, 14, 16, 18, or 20",
+                                        "setterm textsize [5|7|8|10|12|14|16|18|20]", false);
             return;
         }
 
@@ -2349,57 +2251,14 @@ void solar_os_shell_cmd_setterm(solar_os_context_t *ctx, int argc, char **argv)
         return;
     }
 
-    if (strcmp(argv[1], "palette") == 0) {
-        if (argc == 2) {
-            solar_os_shell_io_printf(
-                term,
-                "palette: %s\n",
-                (display_target != NULL ?
-                     display_profile.palette_inverted :
-                 display != NULL ?
-                     solar_os_terminal_palette_inverted(display) :
-                     solar_os_terminal_palette_preference_inverted()) ?
-                    "inverted" :
-                    "normal");
-            solar_os_shell_io_writeln(term, "values: normal inverted");
-            return;
-        }
-        if (argc != 3) {
-            solar_os_shell_diag_unexpected(term, "setterm palette", argv[3],
-                                           "setterm palette [normal|inverted]");
-            return;
-        }
-        if (strcmp(argv[2], "normal") != 0 && strcmp(argv[2], "inverted") != 0) {
-            solar_os_shell_diag_invalid(term, "setterm palette", "palette", argv[2],
-                                        "normal or inverted",
-                                        "setterm palette [normal|inverted]", false);
-            return;
-        }
-
-        const bool inverted = strcmp(argv[2], "inverted") == 0;
-        const esp_err_t err = display_target != NULL ?
-            (display_profile.palette_inverted = inverted,
-             solar_os_sessions_set_display_terminal_profile(display_target,
-                                                            &display_profile)) :
-            solar_os_sessions_set_terminal_palette_inverted(display, inverted);
-        if (display_target != NULL) {
-            setterm_print_display_result(term, display_target, "palette", argv[2], err);
-        } else {
-            setterm_print_save_result(term, "palette", argv[2], err);
-        }
-        return;
-    }
-
     if (strcmp(argv[1], "foreground") == 0 || strcmp(argv[1], "background") == 0) {
         const bool foreground = strcmp(argv[1], "foreground") == 0;
         const char *setting = foreground ? "foreground" : "background";
         if (argc == 2) {
-            uint32_t foreground_rgb888 = 0;
-            uint32_t background_rgb888 = 0;
-            (void)solar_os_display_get_colors(&foreground_rgb888, &background_rgb888);
-            setterm_print_color(term,
-                                setting,
-                                foreground ? foreground_rgb888 : background_rgb888);
+            uint32_t color = 0;
+            (void)solar_os_display_get_colors(foreground ? &color : NULL,
+                                             foreground ? NULL : &color);
+            setterm_print_color(term, setting, color);
             return;
         }
         if (argc != 3) {
@@ -2427,10 +2286,33 @@ void solar_os_shell_cmd_setterm(solar_os_context_t *ctx, int argc, char **argv)
             return;
         }
 
-        const esp_err_t err = foreground ?
-            solar_os_display_set_foreground_color(rgb888) :
-            solar_os_display_set_background_color(rgb888);
+        const esp_err_t err = foreground ? solar_os_display_set_foreground_color(rgb888) :
+                                           solar_os_display_set_background_color(rgb888);
         setterm_print_color_result(term, setting, rgb888, err);
+        return;
+    }
+
+    if (strcmp(argv[1], "show_splash") == 0) {
+        const char *usage = "setterm show_splash [default|on|off]";
+        if (argc > 3) {
+            solar_os_shell_diag_unexpected(term, "setterm show_splash", argv[3], usage);
+            return;
+        }
+        if (argc == 3) {
+            const esp_err_t err = solar_os_display_set_power_splash(argv[2]);
+            if (err == ESP_ERR_INVALID_ARG) {
+                solar_os_shell_diag_invalid(term, "setterm show_splash", "value", argv[2],
+                                            "default, on, or off", usage, false);
+                return;
+            }
+            if (err != ESP_OK) {
+                solar_os_shell_io_printf(term, "show_splash: save failed: %s\n",
+                                         solar_os_shell_error_text(err));
+                return;
+            }
+        }
+        solar_os_shell_io_printf(term, "show_splash: %s\n",
+                                 solar_os_display_power_splash_enabled() ? "on" : "off");
         return;
     }
 
@@ -2633,23 +2515,28 @@ void solar_os_shell_cmd_setterm(solar_os_context_t *ctx, int argc, char **argv)
                                      "keyboard: %s\n",
                                      solar_os_input_keyboard_layout_name(
                                          solar_os_input_keyboard_layout()));
-            solar_os_shell_io_writeln(term, "values: us de");
+            char layouts[SOLAR_OS_INPUT_KEYBOARD_LAYOUT_LIST_MAX];
+            if (solar_os_input_keyboard_layout_list(layouts, sizeof(layouts)) == ESP_OK) {
+                solar_os_shell_io_printf(term, "layouts: %s\n", layouts);
+            }
+            solar_os_shell_io_writeln(term, "values: us de ua fr ro pl");
+            solar_os_shell_io_writeln(term, "comma-separated list: Ctrl+Space switches layouts");
             return;
         }
         if (argc != 3) {
             solar_os_shell_diag_unexpected(term, "setterm keyboard", argv[3],
-                                           "setterm keyboard [us|de]");
+                                           "setterm keyboard [<layout>[,<layout>...]]");
             return;
         }
 
-        solar_os_input_keyboard_layout_t layout;
-        if (!solar_os_input_parse_keyboard_layout(argv[2], &layout)) {
+        const esp_err_t err = solar_os_input_set_keyboard_layout_list(argv[2]);
+        if (err == ESP_ERR_INVALID_ARG) {
             solar_os_shell_diag_invalid(term, "setterm keyboard", "layout", argv[2],
-                                        "us or de", "setterm keyboard [us|de]", false);
+                                        "up to five unique comma-separated layouts: us, de, ua, fr, ro, pl",
+                                        "setterm keyboard [<layout>[,<layout>...]]", false);
             return;
         }
 
-        const esp_err_t err = solar_os_input_set_keyboard_layout(layout);
         setterm_print_save_result(term, "keyboard", argv[2], err);
         return;
     }
@@ -2935,7 +2822,7 @@ void solar_os_shell_cmd_setterm(solar_os_context_t *ctx, int argc, char **argv)
                                    "setterm",
                                    argc,
                                    argv,
-                                   "setterm orientation|scale|font|textsize|palette|foreground|background|statusbar|brightness|backlight|profile|charset|keyboard|ble|powerkey|keyrate|timezone|startup|otaurl",
+                                   "setterm orientation|scale|font|textsize|foreground|background|statusbar|brightness|backlight|profile|charset|keyboard|ble|powerkey|keyrate|timezone|startup|otaurl",
                                    setterm_commands,
                                    sizeof(setterm_commands) / sizeof(setterm_commands[0]));
 }

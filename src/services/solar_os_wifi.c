@@ -18,6 +18,7 @@
 #include "solar_os_identity.h"
 #include "solar_os_log.h"
 #include "solar_os_network.h"
+#include "solar_os_task.h"
 #include "solar_os_wifi_repeater.h"
 
 static const char *TAG = "solar_os_wifi";
@@ -43,6 +44,7 @@ static const char *TAG = "solar_os_wifi";
 #define WIFI_REPEATER_AP_START_TIMEOUT_MS 1500U
 #define WIFI_RESUME_RECONNECT_ATTEMPTS 3U
 #define WIFI_STA_ROUTE_PRIORITY 100
+#define WIFI_SAVED_SCAN_STACK 4096U
 
 typedef struct {
     char ssid[SOLAR_OS_WIFI_SSID_MAX + 1];
@@ -98,6 +100,9 @@ static uint8_t wifi_ap_max_connections;
 static uint8_t wifi_connectionless_channel;
 static esp_err_t wifi_nat_last_error;
 static bool wifi_async_scan_running;
+static bool wifi_sync_scan_running;
+static bool wifi_saved_scan_running;
+static bool wifi_saved_scan_cancelled;
 static bool wifi_async_scan_complete;
 static esp_err_t wifi_async_scan_result;
 static solar_os_wifi_state_t wifi_async_scan_previous_state;
@@ -107,6 +112,7 @@ static uint8_t wifi_resume_reconnect_attempts;
 static char wifi_connectionless_owner[SOLAR_OS_WIFI_CONNECTIONLESS_OWNER_MAX];
 static char wifi_latency_owners[SOLAR_OS_WIFI_LATENCY_OWNERS_MAX][SOLAR_OS_WIFI_LATENCY_OWNER_MAX];
 static size_t wifi_latency_count;
+static solar_os_wifi_status_override_t wifi_status_override;
 
 static void wifi_set_started_state(bool started);
 static esp_err_t wifi_update_ap_dns_from_path(
@@ -118,6 +124,18 @@ static void wifi_router_get_status(void *context,
 static void wifi_repeater_schedule_reconnect(void);
 static void wifi_lock(void);
 static void wifi_unlock(void);
+
+static bool wifi_scan_running_locked(void)
+{
+    return wifi_async_scan_running || wifi_sync_scan_running || wifi_saved_scan_running;
+}
+
+static void wifi_cancel_saved_scan(void)
+{
+    wifi_lock();
+    wifi_saved_scan_cancelled = true;
+    wifi_unlock();
+}
 
 static void wifi_restore_state_after_scan_locked(void)
 {
@@ -197,6 +215,13 @@ bool solar_os_wifi_enabled_for_current_boot(void)
     return wifi_enabled_for_current_boot;
 }
 
+bool solar_os_wifi_radio_started(void)
+{
+    /* Unlocked: the lock is held through scans and starts, and a stale
+     * answer is no worse than one that changes just after it is read. */
+    return *(volatile bool *)&wifi_started;
+}
+
 bool solar_os_wifi_enabled_for_next_boot(void)
 {
     (void)solar_os_wifi_enabled_for_current_boot();
@@ -259,7 +284,7 @@ static void wifi_repeater_reconnect_callback(void *argument)
     const bool should_connect =
         (solar_os_wifi_repeater_is_enabled() || wifi_resume_reconnect_attempts != 0U) &&
         wifi_started && wifi_sta_enabled && !wifi_suspended && !wifi_connected &&
-        wifi_state == SOLAR_OS_WIFI_STATE_DISCONNECTED;
+        !wifi_saved_scan_running && wifi_state == SOLAR_OS_WIFI_STATE_DISCONNECTED;
     if (should_connect) {
         wifi_state = SOLAR_OS_WIFI_STATE_CONNECTING;
         if (wifi_resume_reconnect_attempts != 0U) wifi_resume_reconnect_attempts--;
@@ -723,22 +748,6 @@ static esp_err_t wifi_upsert_profile(const char *ssid, const char *password)
     wifi_unlock();
 
     return wifi_save_profiles();
-}
-
-static esp_err_t wifi_select_saved_profile(wifi_profile_t *selected)
-{
-    if (selected == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    wifi_lock();
-    if (wifi_profile_count == 0) {
-        wifi_unlock();
-        return ESP_ERR_NOT_FOUND;
-    }
-    *selected = wifi_profiles[0];
-    wifi_unlock();
-    return ESP_OK;
 }
 
 static void wifi_clear_saved_ap_config_locked(void)
@@ -1575,6 +1584,7 @@ esp_err_t solar_os_wifi_start(void)
 
 esp_err_t solar_os_wifi_stop(void)
 {
+    wifi_cancel_saved_scan();
     wifi_repeater_cancel_reconnect();
     wifi_lock();
     /* An explicit stop also cancels a failed wake's retained restore state. */
@@ -1626,6 +1636,7 @@ esp_err_t solar_os_wifi_prepare_sleep(void)
          wifi_state == SOLAR_OS_WIFI_STATE_CONNECTING ||
          wifi_state == SOLAR_OS_WIFI_STATE_DISCONNECTED);
     wifi_suspended = true;
+    wifi_saved_scan_cancelled = true;
     wifi_unlock();
     wifi_repeater_cancel_reconnect();
 
@@ -1745,6 +1756,7 @@ esp_err_t solar_os_wifi_connect(const char *ssid, const char *password)
         password = "";
     }
 
+    wifi_cancel_saved_scan();
     ret = solar_os_wifi_start();
     if (ret != ESP_OK) {
         return ret;
@@ -1790,7 +1802,84 @@ esp_err_t solar_os_wifi_connect(const char *ssid, const char *password)
     return ESP_OK;
 }
 
-esp_err_t solar_os_wifi_connect_saved(void)
+static esp_err_t wifi_connect_saved_profile_locked(const wifi_profile_t *profile)
+{
+    esp_err_t ret = wifi_program_station_config(profile);
+    if (ret != ESP_OK) {
+        wifi_state = SOLAR_OS_WIFI_STATE_FAILED;
+        return ret;
+    }
+
+    strlcpy(wifi_ssid, profile->ssid, sizeof(wifi_ssid));
+    wifi_has_ip = false;
+    wifi_state = SOLAR_OS_WIFI_STATE_CONNECTING;
+    ret = esp_wifi_connect();
+    if (ret != ESP_OK) wifi_state = SOLAR_OS_WIFI_STATE_FAILED;
+    return ret;
+}
+
+static bool wifi_saved_scan_can_connect_locked(void)
+{
+    return !wifi_saved_scan_cancelled && wifi_started && wifi_sta_enabled &&
+        !wifi_suspended && !wifi_connectionless_active && wifi_profile_count != 0U;
+}
+
+/* Read every record so nearby unsaved APs cannot fill the UI scan limit and
+ * hide a saved network. Saved order breaks equal-strength ties. */
+static size_t wifi_strongest_saved_profile_locked(void)
+{
+    size_t selected = 0;
+    int strongest = INT8_MIN - 1;
+    wifi_ap_record_t record;
+    while (esp_wifi_scan_get_ap_record(&record) == ESP_OK) {
+        char ssid[SOLAR_OS_WIFI_SSID_MAX + 1];
+        wifi_copy_ssid(ssid, sizeof(ssid), record.ssid, sizeof(record.ssid));
+        const int index = wifi_find_profile_index_locked(ssid);
+        if (index >= 0 && (record.rssi > strongest ||
+            (record.rssi == strongest && (size_t)index < selected))) {
+            strongest = record.rssi;
+            selected = (size_t)index;
+        }
+    }
+    return selected;
+}
+
+static void wifi_saved_scan_worker(void *argument)
+{
+    (void)argument;
+    wifi_lock();
+    const bool should_scan = wifi_saved_scan_can_connect_locked();
+    wifi_unlock();
+    const esp_err_t scan = should_scan ? esp_wifi_scan_start(NULL, true) : ESP_ERR_INVALID_STATE;
+
+    char ssid[SOLAR_OS_WIFI_SSID_MAX + 1] = {0};
+    wifi_lock();
+    if (wifi_saved_scan_can_connect_locked()) {
+        const size_t selected = scan == ESP_OK ? wifi_strongest_saved_profile_locked() : 0;
+        strlcpy(ssid, wifi_profiles[selected].ssid, sizeof(ssid));
+    }
+    if (should_scan) (void)esp_wifi_clear_ap_list();
+    const bool wait_for_disconnect = ssid[0] != '\0' && esp_wifi_disconnect() == ESP_OK;
+    wifi_unlock();
+
+    if (wait_for_disconnect) vTaskDelay(pdMS_TO_TICKS(100));
+
+    wifi_lock();
+    if (wifi_saved_scan_can_connect_locked()) {
+        const int index = wifi_find_profile_index_locked(ssid);
+        if (index >= 0) {
+            const esp_err_t err = wifi_connect_saved_profile_locked(&wifi_profiles[index]);
+            if (err != ESP_OK) {
+                SOLAR_OS_LOGW(TAG, "saved Wi-Fi connection failed: %s", esp_err_to_name(err));
+            }
+        }
+    }
+    wifi_saved_scan_running = false;
+    wifi_unlock();
+    solar_os_task_delete_internal(NULL);
+}
+
+static esp_err_t wifi_connect_saved(bool select_by_signal)
 {
     if (wifi_connectionless_fixed()) {
         return ESP_ERR_INVALID_STATE;
@@ -1800,40 +1889,56 @@ esp_err_t solar_os_wifi_connect_saved(void)
         return ret;
     }
 
-    wifi_profile_t profile = {0};
-    ret = wifi_select_saved_profile(&profile);
-    if (ret != ESP_OK) {
-        return ret;
+    wifi_lock();
+    if (wifi_profile_count == 0) {
+        wifi_unlock();
+        return ESP_ERR_NOT_FOUND;
+    }
+    const bool scan = select_by_signal && wifi_profile_count > 1 &&
+        !wifi_connectionless_active && !solar_os_wifi_repeater_is_enabled();
+    if (scan && wifi_scan_running_locked()) {
+        const bool pending = wifi_saved_scan_running && !wifi_saved_scan_cancelled;
+        wifi_unlock();
+        return pending ? ESP_OK : ESP_ERR_INVALID_STATE;
+    }
+    if (scan) {
+        wifi_saved_scan_running = true;
+        wifi_saved_scan_cancelled = false;
+    } else {
+        wifi_saved_scan_cancelled = true;
+    }
+    wifi_unlock();
+
+    if (scan) {
+        wifi_repeater_cancel_reconnect();
+        if (solar_os_task_create_pinned_internal(wifi_saved_scan_worker, "wifi-select",
+                WIFI_SAVED_SCAN_STACK, NULL, tskIDLE_PRIORITY + 1U, NULL, tskNO_AFFINITY,
+                SOLAR_OS_TASK_ROLE_BACKGROUND) == pdPASS) {
+            return ESP_OK;
+        }
+        wifi_lock();
+        wifi_saved_scan_running = false;
+        const bool cancelled = wifi_saved_scan_cancelled;
+        wifi_unlock();
+        if (cancelled) return ESP_ERR_INVALID_STATE;
+        SOLAR_OS_LOGW(TAG, "Wi-Fi selection worker unavailable; trying the preferred network");
     }
 
     wifi_disconnect_for_reconfig();
-    ret = wifi_program_station_config(&profile);
-    if (ret != ESP_OK) {
-        wifi_lock();
-        wifi_state = SOLAR_OS_WIFI_STATE_FAILED;
-        wifi_unlock();
-        return ret;
-    }
-
-    ret = wifi_upsert_profile(profile.ssid, profile.password);
-    if (ret != ESP_OK) {
-        return ret;
-    }
-
     wifi_lock();
-    strlcpy(wifi_ssid, profile.ssid, sizeof(wifi_ssid));
-    wifi_refresh_saved_config_locked();
-    wifi_has_ip = false;
-    wifi_state = SOLAR_OS_WIFI_STATE_CONNECTING;
-    wifi_unlock();
-
-    ret = esp_wifi_connect();
-    if (ret != ESP_OK) {
-        wifi_lock();
-        wifi_state = SOLAR_OS_WIFI_STATE_FAILED;
-        wifi_unlock();
+    if (!wifi_started || !wifi_sta_enabled || wifi_suspended) {
+        ret = ESP_ERR_INVALID_STATE;
+    } else {
+        ret = wifi_profile_count != 0U ? wifi_connect_saved_profile_locked(&wifi_profiles[0])
+                                       : ESP_ERR_NOT_FOUND;
     }
+    wifi_unlock();
     return ret;
+}
+
+esp_err_t solar_os_wifi_connect_saved(void)
+{
+    return wifi_connect_saved(true);
 }
 
 esp_err_t solar_os_wifi_disconnect(void)
@@ -1845,6 +1950,7 @@ esp_err_t solar_os_wifi_disconnect(void)
         return ESP_ERR_INVALID_STATE;
     }
 
+    wifi_cancel_saved_scan();
     wifi_repeater_cancel_reconnect();
     const esp_err_t ret = esp_wifi_disconnect();
     if (ret != ESP_OK &&
@@ -1907,6 +2013,7 @@ esp_err_t solar_os_wifi_forget_ssid(const char *ssid)
     }
 
     removed_current = wifi_ssid[0] != '\0' && strcmp(wifi_ssid, ssid) == 0;
+    wifi_saved_scan_cancelled = true;
     if ((size_t)index + 1 < wifi_profile_count) {
         memmove(&wifi_profiles[index],
                 &wifi_profiles[index + 1],
@@ -1956,6 +2063,7 @@ esp_err_t solar_os_wifi_forget_all(void)
         return ret;
     }
 
+    wifi_cancel_saved_scan();
     (void)esp_wifi_disconnect();
 
     wifi_lock();
@@ -2348,7 +2456,7 @@ esp_err_t solar_os_wifi_repeater_start(void)
         if (!has_saved_station) {
             return ESP_ERR_NOT_FOUND;
         }
-        ret = solar_os_wifi_connect_saved();
+        ret = wifi_connect_saved(false);
         if (ret != ESP_OK) {
             return ret;
         }
@@ -2465,13 +2573,19 @@ esp_err_t solar_os_wifi_scan(solar_os_wifi_ap_t *aps, size_t max_aps, size_t *fo
     }
 
     wifi_lock();
+    if (wifi_scan_running_locked()) {
+        wifi_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
     const solar_os_wifi_state_t previous_state = wifi_state;
+    wifi_sync_scan_running = true;
     wifi_state = SOLAR_OS_WIFI_STATE_SCANNING;
     wifi_unlock();
 
     ret = esp_wifi_scan_start(NULL, true);
     if (ret != ESP_OK) {
         wifi_lock();
+        wifi_sync_scan_running = false;
         wifi_state = previous_state;
         wifi_unlock();
         return ret;
@@ -2483,7 +2597,9 @@ esp_err_t solar_os_wifi_scan(solar_os_wifi_ap_t *aps, size_t max_aps, size_t *fo
     wifi_ap_record_t records[SOLAR_OS_WIFI_SCAN_MAX_RESULTS] = {0};
     ret = esp_wifi_scan_get_ap_records(&record_count, records);
     if (ret != ESP_OK) {
+        (void)esp_wifi_clear_ap_list();
         wifi_lock();
+        wifi_sync_scan_running = false;
         wifi_state = previous_state;
         wifi_unlock();
         return ret;
@@ -2504,6 +2620,7 @@ esp_err_t solar_os_wifi_scan(solar_os_wifi_ap_t *aps, size_t max_aps, size_t *fo
     }
 
     wifi_lock();
+    wifi_sync_scan_running = false;
     wifi_restore_state_after_scan_locked();
     wifi_unlock();
 
@@ -2514,7 +2631,7 @@ esp_err_t solar_os_wifi_scan_start_async(void)
 {
     wifi_lock();
     const bool connectionless_active = wifi_connectionless_active;
-    const bool scan_running = wifi_async_scan_running;
+    const bool scan_running = wifi_scan_running_locked();
     wifi_unlock();
     if (connectionless_active || scan_running) {
         return ESP_ERR_INVALID_STATE;
@@ -2526,7 +2643,7 @@ esp_err_t solar_os_wifi_scan_start_async(void)
     }
 
     wifi_lock();
-    if (wifi_async_scan_running) {
+    if (wifi_scan_running_locked()) {
         wifi_unlock();
         return ESP_ERR_INVALID_STATE;
     }
@@ -2555,13 +2672,12 @@ esp_err_t solar_os_wifi_scan_cancel_async(void)
         wifi_unlock();
         return ESP_OK;
     }
+    const esp_err_t ret = esp_wifi_scan_stop();
+    (void)esp_wifi_clear_ap_list();
     wifi_async_scan_running = false;
     wifi_async_scan_complete = false;
     wifi_restore_state_after_scan_locked();
     wifi_unlock();
-
-    const esp_err_t ret = esp_wifi_scan_stop();
-    (void)esp_wifi_clear_ap_list();
     return ret == ESP_ERR_WIFI_STATE ? ESP_OK : ret;
 }
 
@@ -2585,19 +2701,21 @@ esp_err_t solar_os_wifi_scan_results(solar_os_wifi_ap_t *aps,
         wifi_unlock();
         return ESP_ERR_NOT_FINISHED;
     }
-    const esp_err_t scan_result = wifi_async_scan_result;
-    wifi_unlock();
-
-    esp_err_t ret = scan_result;
+    esp_err_t ret = wifi_async_scan_result;
     uint16_t record_count = max_aps > SOLAR_OS_WIFI_SCAN_MAX_RESULTS ?
         SOLAR_OS_WIFI_SCAN_MAX_RESULTS :
         (uint16_t)max_aps;
     wifi_ap_record_t records[SOLAR_OS_WIFI_SCAN_MAX_RESULTS] = {0};
     if (ret == ESP_OK) {
         ret = esp_wifi_scan_get_ap_records(&record_count, records);
-    } else {
+    }
+    if (ret != ESP_OK) {
         (void)esp_wifi_clear_ap_list();
     }
+    wifi_async_scan_running = false;
+    wifi_async_scan_complete = false;
+    wifi_restore_state_after_scan_locked();
+    wifi_unlock();
 
     if (ret == ESP_OK) {
         for (uint16_t i = 0; i < record_count; i++) {
@@ -2618,11 +2736,6 @@ esp_err_t solar_os_wifi_scan_results(solar_os_wifi_ap_t *aps,
         }
     }
 
-    wifi_lock();
-    wifi_async_scan_running = false;
-    wifi_async_scan_complete = false;
-    wifi_restore_state_after_scan_locked();
-    wifi_unlock();
     return ret;
 }
 
@@ -2804,7 +2917,8 @@ void solar_os_wifi_get_status(solar_os_wifi_status_t *status)
 
     wifi_lock();
     *status = (solar_os_wifi_status_t){
-        .state = wifi_state,
+        .state = wifi_saved_scan_running && !wifi_saved_scan_cancelled ?
+            SOLAR_OS_WIFI_STATE_SCANNING : wifi_state,
         .initialized = wifi_initialized,
         .started = wifi_started,
         .connected = wifi_connected,
@@ -2847,6 +2961,25 @@ void solar_os_wifi_get_status(solar_os_wifi_status_t *status)
     strlcpy(status->connectionless_owner,
             wifi_connectionless_owner,
             sizeof(status->connectionless_owner));
+    const solar_os_wifi_status_override_t override = wifi_status_override;
+    wifi_unlock();
+
+    /* shortcut: apps gate network use on Wi-Fi status, so QEMU's Ethernet
+     * reports as the station; a real Ethernet board would want apps to ask
+     * the network paths instead. */
+    if (override != NULL && override(status)) {
+        status->initialized = true;
+        status->started = true;
+        status->connected = true;
+        status->has_ip = true;
+        status->state = SOLAR_OS_WIFI_STATE_CONNECTED;
+    }
+}
+
+void solar_os_wifi_set_status_override(solar_os_wifi_status_override_t fill)
+{
+    wifi_lock();
+    wifi_status_override = fill;
     wifi_unlock();
 }
 

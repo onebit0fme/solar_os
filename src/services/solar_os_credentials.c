@@ -1,4 +1,5 @@
 #include "solar_os_credentials.h"
+#include "solar_os_secure_wipe.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -63,11 +64,7 @@ static solar_os_credentials_store_t credentials_store;
 
 void solar_os_credentials_wipe(void *buffer, size_t length)
 {
-    volatile uint8_t *bytes = buffer;
-    while (bytes != NULL && length > 0U) {
-        *bytes++ = 0U;
-        length--;
-    }
+    solar_os_secure_wipe(buffer, length);
 }
 
 static uint32_t credentials_crc32(const void *data, size_t length)
@@ -295,11 +292,18 @@ static solar_os_saved_config_t credentials_file;
 static bool credentials_file_valid(const void *data, size_t length)
 { return credentials_blob_valid(data, length); }
 
+const char *solar_os_credentials_location(void)
+{
+    return credentials_file.path[0] != '\0' ? credentials_file.path :
+        "the credentials store (storage not found)";
+}
+
 static esp_err_t credentials_load(void)
 {
     size_t length = sizeof(*credentials_store.scratch);
     esp_err_t error = solar_os_saved_config_load(&credentials_file, "credentials",
-        CREDENTIALS_NVS_NAMESPACE, CREDENTIALS_NVS_BLOB_KEY, credentials_store.scratch,
+        solar_os_storage_sd_is_mounted() ? NULL : CREDENTIALS_NVS_NAMESPACE,
+        CREDENTIALS_NVS_BLOB_KEY, credentials_store.scratch,
         sizeof(*credentials_store.scratch), &length, credentials_file_valid);
     if (error == ESP_OK) credentials_blob_to_runtime(credentials_store.scratch);
     solar_os_credentials_wipe(credentials_store.scratch, sizeof(*credentials_store.scratch));
@@ -309,7 +313,8 @@ static esp_err_t credentials_load(void)
 static esp_err_t credentials_write_blob(const credentials_store_blob_t *blob, size_t length)
 {
     esp_err_t error = solar_os_saved_config_save(&credentials_file, "credentials", blob, length);
-    if (error == ESP_OK) solar_os_saved_config_erase_legacy(CREDENTIALS_NVS_NAMESPACE, CREDENTIALS_NVS_BLOB_KEY);
+    if (error == ESP_OK && !solar_os_storage_sd_is_mounted())
+        solar_os_saved_config_erase_legacy(CREDENTIALS_NVS_NAMESPACE, CREDENTIALS_NVS_BLOB_KEY);
     return error;
 }
 

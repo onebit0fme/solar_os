@@ -2,6 +2,154 @@
 
 ## 4.x
 
+- **4.19.8** — 2026-12-18 — Added Synth harmony and arpeggiator, improved
+  preset selection, and enabled rotary navigation on Solar Synth and
+  SolarTerm LTE. Added Waveshare ESP32-S3-CAM V1.1 support, software JPEG
+  encoding for raw-only DVP sensors, and RGB565 capture on supported cameras.
+  Added CH32V003 GPIO expansion and support for codec amplifiers wired to
+  expander pins. Improved ILI9488 color updates and SSD1677 pulse refresh.
+  The ThinkNode M9 keypad gains app shortcuts and editing commands. Notes
+  accepts UTF-8 input and rejects files it cannot load in full. Writer keeps
+  cursor restoration and text clipping on UTF-8 character boundaries.
+  LiveScript supports touch input and lets apps opt into suspend and resume.
+  Package management stays available offline after a firmware update.
+  Playground removes superseded runtime copies after an app update. Fixed
+  crashes in some Playground C terminal apps and restored native terminal
+  access in port shells.
+- **4.19.7** — 2026-12-15 — Added Uxn for ESP32-S3 devices with PSRAM.
+  Run Varvara 79K ROMs with keyboard and pointer input in `uxn`, open `.rom`
+  files from Files, or run console ROMs with `uxncli`. Added Solar Synth board
+  support with a touchscreen, stereo DAC, and MIDI I/O. Messages can set up
+  and start Reticulum connections over TCP or LoRa. QEMU display targets can
+  run without a desktop window and accept input through QMP. Agent now sees
+  all installed tools allowed for the current request. Fixed LiveScript
+  output routing. Port shell closures can be retried after a driver error.
+- **4.19.6** — 2026-12-13 — Added the Polish Programmer keyboard layout and
+  improved UTF-8 editing and case-insensitive Find in Edit and Writer. Fixed
+  UTF-8 cursor movement and deletion in the shell, along with crashes during
+  shell scripts and command completion. Network apps can use the active
+  uplink with Wi-Fi off. BLE keyboard pairing shows progress and passkeys.
+  Restored Python BLE HID access. Messages can add LXMF identities from its
+  instance menu. Added custom signed native-module repositories
+  through `pkg source`. Fixed Agent tool calls with models that require a
+  single system message at the start of the conversation.
+- **4.19.5** — 2026-12-11 — Playground now shows progress for catalog
+  refreshes and app installations, including on-device C builds. Press `Esc`
+  to cancel a refresh or installation in progress. Fixed crashes when loading
+  the local catalog or confirming an app uninstall.
+- **4.19.4** — 2026-12-09 — Added Reticulum as an optional module with
+  LXMF messaging in Chat over TCP or LoRa and message delivery via
+  propagation nodes. MeshCore moves to an installable ESP32-S3 module
+  for radio and BLE companion messaging and streams. Playground can build
+  C projects during installation on ESP32-S3 devices with PSRAM and a
+  C compiler.
+- **4.19.3** — 2026-12-07 — Added support for the optional LiveScript module
+  on ESP32-S3 boards with PSRAM, with command completion, `.sc` highlighting
+  in `edit`, and downloadable Playground scripts. Added MCP23017 GPIO
+  expansion and TAB5 navigation keys. Arrow keys now cross EPUB chapter
+  boundaries, and messaging state stays
+  on the selected storage volume. Fixed VPlay stalls, immediate wake after
+  shutdown, Sticky touch startup, and pulse-controlled backlights. Improved
+  T-Deck Plus trackball and USB behavior in Battery mode, added speaker-key
+  mute, and made the Grove UART detachable.
+- **4.19.2** — 2026-12-02 — Includes Seeed Studio reTerminal E1001 support.
+  Email now opens full messages and sends mail over SMTP. Added compact
+  app layouts and 5×3 and 7×5 terminal fonts for small displays. Foreground
+  and background theme settings now apply to 1-bit displays.
+  Added recursive folder copies with `cp -r` and restored Web launch
+  without a URL. `df`, `mem`, and `top` keep report rows on one line.
+  Added `audio boost`, PWM backlight control, and MCP23017 keyboard
+  matrices. SX1262 supports passive crystals and separate receive-enable lines.
+  Fixed WireGuard DNS on split tunnels, TAB5 key loss during I²C interruptions,
+  and FuncGen keyboard navigation. Raised the ADC charging threshold to
+  reduce false charger indications.
+- **4.19.1** — 2026-11-30 — Improved SSD1683 Fastwave refresh and enabled it
+  by default on preliminary SolarTerm LTE, which also gains rotary navigation and
+  system key support. The status bar shows active LTE, and uplink priority
+  changes take effect immediately. Modem startup and built-in IMU and GNSS
+  setup run in the background. With multiple saved profiles, `wifi on` and
+  `wifi connect` without an SSID choose the strongest visible saved network.
+  Fixed the Wi-Fi pane divider persisting across views. Added
+  `setterm show_splash` for power-state screens and `python --headless` for
+  shell scripts. Long display-shell commands keep the interface responsive.
+- **4.19.0** — 2026-11-27 — Native modules can now access more SolarOS
+  services through a shared system interface. Added a minimal Core firmware
+  profile and a slimmer Classic profile that keeps Python. Fixed rendering
+  in file browsers, popups, and the on-screen keyboard.
+- **4.18.5** — Added Seeed Studio reTerminal E1001 support
+  with its 7.5-inch monochrome e-paper display, microSD, microphone, buzzer,
+  battery and charger monitoring, RTC, and temperature/humidity sensor.
+- **4.18.4** — 2026-11-24 — Added `pkg update` and `pkg upgrade` for
+  checking and updating installed native modules. Added ILI9488 SPI display
+  and XPT2046 resistive touch support. Fixed expansion touch polling and
+  terminal colors on attached displays, with clearer errors for missing
+  display targets. Added separate monochrome and RGB565 color QEMU profiles
+  with desktop zoom. Synth now has touch and pointer controls, an on-screen
+  tab selector, and a live oscilloscope. Files, FTP and SFTP now use Midnight
+  Commander-style filename quick search. Improved split-display speed,
+  enabled Game Boy in split panes, and fixed keyboard focus switching and
+  focus labels that remained visible after releasing Alt.
+- **4.18.3** — 2026-11-23 — Improved Web with an editable address bar,
+  Back, Forward, Reload/Stop and Go controls, touch and pointer navigation,
+  and `Ctrl++`/`Ctrl+-` text zoom while editing fields. Web can now open without
+  a URL.
+  Added compact battery reports, detailed discharge statistics, saved runtime
+  estimates, and charging detection from voltage changes when hardware status
+  is unavailable. Improved reTerminal E1003 display speed and IT8951 sleep
+  handling; added an optional two-level monochrome mode and reduced display
+  and Mac video memory use. Fixed delayed or broken telnet navigation keys.
+  Expanded the C SDK headers supplied with installed native libraries,
+  including Robot, Emotion, ESP-DL and Himax.
+- **4.18.2** — 2026-11-20 — Added headless and display QEMU targets for
+  running SolarOS on a computer, with a serial console, shared host-directory
+  storage, and audio playback. The display target adds keyboard, touch and
+  mouse input, and networking. Added a Commodore 64 native app for ESP32-S3
+  boards with graphics and PSRAM, including built-in BASIC ROMs, PRG loading,
+  joystick controls, and SID audio. Fixed the default ST7789 display size to
+  320x240. Battery monitoring now uses hardware power-source status when
+  available and avoids low-voltage sleep or shutdown while external power is
+  present.
+- **4.18.1** — 2026-11-19 — Added Ukrainian, French and Romanian keyboard
+  layouts, dead-key composition, and Ctrl+Space switching between saved layouts,
+  with the active layout shown in the status bar. Improved UTF-8 text input and
+  rendering in Writer and the display shell. Added loadable Cyrillic and
+  extended Latin font packs for characters missing from the built-in fonts.
+  E-paper cursors now default to a steady block; fixed paging in terminal
+  settings. Added the optional AOgmaNeo online learning library for ESP32-S3
+  boards with executable PSRAM, with C, Python and Lua APIs for sequence
+  prediction, reinforcement learning, and image encoding and reconstruction.
+  Improved T-Deck Plus startup, documentation catalog loading, and message
+  history restoration speed. Fixed numbered list rendering and preservation in
+  Writer and Reader, and improved NTP synchronization when packets are lost.
+  Added a third source keymap layer with named layer selectors, `fn` mappings
+  and a `layer` field on `layer_tap` entries. The standard LilyGO T-LoRa-Pager
+  profile is unchanged; an opt-in `keymaps/overrides/lilygo-pager-custom.json`
+  moves symbols to the yellow key and adds a Space-held navigation layer with
+  HJKL arrows, Home/End, Tab, Left Alt, parentheses, pipe, Delete and Escape.
+- **4.18.0** — 2026-11-17 — Added on-device C compilation for ESP32-S3
+  boards with PSRAM, including multi-file projects, installed library headers,
+  SDK browsing and header export. The compiler is included in the full flavor
+  and available as an optional firmware feature or installable package.
+  The editor now highlights C source files and headers.
+  Added Seeed Studio SenseCAP Watcher support with its round touchscreen,
+  wheel, Himax camera, microphone and speaker, microSD, RTC, and battery
+  monitoring. Watcher starts its shell on the display, supports BLE keyboards
+  and wheel-button wake, and leaves native USB off so expansion GPIO19/20
+  remain free. Added reusable PCA9535 GPIO expander, SPD2010 display/touch,
+  and ES7243/ES7243E microphone drivers. Added Photo with a live viewfinder,
+  JPEG capture from cameras or RTSP sources, and fullscreen operation; fixed
+  captured photo colors in View. Agent now accepts image questions from files,
+  camera streams, RTSP and pipeline results.
+  Added Python and Lua Agent APIs for text, images, and stored WAV/MP3 audio
+  questions, provider settings, and saved conversations. Audio input uses an
+  audio-capable Chat Completions model. Added Himax model programming, slot
+  selection, persistent slot inventory, and camera-bound inference pipelines.
+  Zoo now organizes models by target and supports offline inventory management.
+  USB mode switching now includes an off mode that releases exposed data pins
+  for general I/O. Fixed native USB serial enumeration when restoring device
+  mode. Improved full-panel media and emotion rendering, SPD2010 refresh
+  performance, and Python cleanup during cancellation. Reduced memory use
+  during shell completion and after closing port shells.
 - **4.17.12** — 2026-11-13 — Added Seeed Studio reTerminal E1003 support
   with its 10.3-inch grayscale e-paper display, touch, microSD, microphone,
   buzzer, battery and charger monitoring, RTC, and temperature/humidity sensor.

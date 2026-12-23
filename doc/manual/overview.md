@@ -31,8 +31,9 @@ same service with built-in hardware or an attached expansion device.
 
 A **board profile** describes a supported hardware target. **Capabilities**
 describe what it can support, such as graphics, Wi-Fi, or expansion I2C.
-A **firmware flavor** selects a set of compiled **packages**: services,
-drivers, apps, and jobs. Features also depend on the hardware being present.
+A **firmware flavor** selects compiled **packages** for apps, jobs, engines
+and expansion drivers. OS services and required board drivers are included
+automatically. Features also depend on the hardware being present.
 
 Check your device before following an example:
 
@@ -108,6 +109,12 @@ input. Changing focus does not move an app. Touch and browser input can target
 a specific display. **TUI** apps use text menus; **GUI** apps use graphics.
 Check an app's requirements before launching it from a port shell.
 
+On small displays, text apps can reflow to the display or keep a larger
+workspace. If the screen shows `Alt+V view`, press `Alt+V` and use the arrow
+keys to scroll the workspace. Press `Esc` to return to the app controls.
+When a built-in audio app or Calculator has both text and graphical controls,
+it chooses the text interface on a small display.
+
 ```text
 display list
 port list
@@ -115,7 +122,7 @@ session focus
 ```
 
 See [Navigation and keys](navigation.md) for common shortcuts and target
-control mappings. See [Display commands](commands.md#hardware-and-time), [Sessions](sessions.apps.md), and
+control mappings. See [Display commands](commands.hardware.md), [Sessions](sessions.apps.md), and
 [Input and audio](media.input.md).
 
 ## Streams, parameters, and controls

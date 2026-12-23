@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,7 @@
 #include "solar_os_engines.h"
 #include "solar_os_i2c.h"
 #include "solar_os_memory.h"
+#include "solar_os_input.h"
 #include "solar_os_shutdown.h"
 #if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
 #include "solar_os_log.h"
@@ -36,6 +38,7 @@
 #include "solar_os_shell.h"
 #include "solar_os_shell_common.h"
 #include "solar_os_shell_tui_apps.h"
+#include "solar_os_terminal.h"
 #include "solar_os_nvs_backup.h"
 
 static const char * const power_commands[] = {
@@ -68,6 +71,13 @@ static solar_os_shell_io_t *terminal(solar_os_context_t *ctx)
     return solar_os_shell_command_io(ctx);
 }
 
+static bool report_is_narrow(solar_os_shell_io_t *io, size_t columns)
+{
+    const size_t width = solar_os_shell_io_cols(io);
+    return solar_os_shell_io_kind(io) == SOLAR_OS_SHELL_IO_KIND_TERMINAL &&
+        width > 0U && width < columns;
+}
+
 static void format_bytes(uint64_t bytes, char *buffer, size_t buffer_len)
 {
     static const char *units[] = {"B", "KiB", "MiB", "GiB"};
@@ -89,7 +99,7 @@ static void format_bytes(uint64_t bytes, char *buffer, size_t buffer_len)
     snprintf(buffer,
              buffer_len,
              "%" PRIu64 ".%u %s",
-             tenths / 10ULL,
+             tenths / 10U,
              (unsigned)(tenths % 10ULL),
              units[unit_index]);
 }
@@ -360,75 +370,62 @@ SOLAR_OS_TASK_REQUIRE_FOREGROUND_STACK(PKG_NETWORK_TASK_STACK);
 typedef struct {
     solar_os_shell_io_t *term;
     uint32_t last_reported;
+    bool cancelled;
 } pkg_install_shell_state_t;
 
 typedef enum {
     PKG_NETWORK_AVAILABLE = 0,
     PKG_NETWORK_INSTALL,
+    PKG_NETWORK_UPDATE,
+    PKG_NETWORK_UPGRADE,
+    PKG_NETWORK_INSTALLED,
 } pkg_network_action_t;
 
 typedef struct {
     solar_os_shell_io_t *term;
     pkg_network_action_t action;
     const char *id;
-    volatile bool done;
+    bool assume_yes;
+    esp_err_t result;
+    atomic_bool done;
 } pkg_network_worker_t;
+
+static esp_err_t pkg_read_input(solar_os_shell_io_t *term, uint8_t *chars,
+                                size_t capacity, size_t *count)
+{
+    if (term == NULL) {
+        *count = 0;
+        return ESP_ERR_INVALID_STATE;
+    }
+    return solar_os_shell_io_poll_input(term, chars, capacity, count);
+}
 
 static bool pkg_install_cancelled(void *user)
 {
-    pkg_install_shell_state_t *state = (pkg_install_shell_state_t *)user;
-    size_t count = 0U;
-    char chars[8];
-
-#if SOLAR_OS_PACKAGE_SERVICE_BLE
-    while ((count = solar_os_ble_keyboard_read_chars(chars, sizeof(chars))) > 0U) {
-        for (size_t i = 0U; i < count; i++) {
-            const uint8_t ch = (uint8_t)chars[i];
-            if (ch == SOLAR_OS_KEY_APP_EXIT ||
-                ch == SOLAR_OS_KEY_ESCAPE ||
-                ch == 0x03U) {
-                return true;
-            }
-        }
-    }
-#endif
-
-    solar_os_shell_io_t *term = state != NULL ? state->term : NULL;
-    if (term == NULL ||
-        solar_os_shell_io_kind(term) != SOLAR_OS_SHELL_IO_KIND_PORT ||
-        !solar_os_port_handle_valid(&term->port)) {
-        return false;
-    }
-
-    uint8_t port_chars[8];
+    pkg_install_shell_state_t *state = user;
+    if (!state || state->cancelled) return true;
+    uint8_t chars[8];
+    size_t count;
     do {
-        count = 0U;
-        if (solar_os_port_read(&term->port,
-                               port_chars,
-                               sizeof(port_chars),
-                               0U,
-                               &count) != ESP_OK) {
-            return false;
+        if (pkg_read_input(state->term, chars, sizeof(chars), &count) != ESP_OK) {
+            state->cancelled = true;
+            break;
         }
         for (size_t i = 0U; i < count; i++) {
-            if (port_chars[i] == 0x1dU ||
-                port_chars[i] == SOLAR_OS_KEY_APP_EXIT ||
-                port_chars[i] == SOLAR_OS_KEY_ESCAPE ||
-                port_chars[i] == 0x03U) {
-                return true;
-            }
+            const uint8_t ch = chars[i];
+            if (ch == 0x1dU || ch == SOLAR_OS_KEY_APP_EXIT ||
+                ch == SOLAR_OS_KEY_ESCAPE || ch == 0x03U) state->cancelled = true;
         }
     } while (count > 0U);
-    return false;
+    return state->cancelled;
 }
 
 static void pkg_install_progress(uint32_t bytes, uint32_t total, void *user)
 {
     pkg_install_shell_state_t *state = (pkg_install_shell_state_t *)user;
-    if (state == NULL || state->term == NULL ||
-        (bytes != total && bytes - state->last_reported < 16384U)) {
-        return;
-    }
+    if (state == NULL || state->term == NULL) return;
+    if (bytes < state->last_reported) state->last_reported = 0;
+    if (bytes != total && bytes - state->last_reported < 16384U) return;
     state->last_reported = bytes;
     solar_os_shell_io_printf(state->term,
                              "pkg: downloaded %u/%u bytes\n",
@@ -437,7 +434,7 @@ static void pkg_install_progress(uint32_t bytes, uint32_t total, void *user)
     solar_os_shell_io_flush(state->term);
 }
 
-static void pkg_print_available(solar_os_shell_io_t *term)
+static esp_err_t pkg_print_available(solar_os_shell_io_t *term)
 {
     solar_os_shell_io_table_writeln(term, "pkg: checking signed module catalog");
     solar_os_shell_io_flush(term);
@@ -448,7 +445,7 @@ static void pkg_print_available(solar_os_shell_io_t *term)
         solar_os_module_catalog_fetch(&catalog, detail, sizeof(detail));
     if (err != ESP_OK) {
         solar_os_shell_diag_esp(term, "pkg available", err, detail, NULL);
-        return;
+        return err;
     }
 
     solar_os_shell_io_table_printf(term,
@@ -466,7 +463,7 @@ static void pkg_print_available(solar_os_shell_io_t *term)
                                  solar_os_module_type_name(package->type),
                                  package->id,
                                  package->version,
-                                 package->installed ? " installed" : "",
+                                 package->compiled ? " compiled" : (package->installed ? " installed" : ""),
                                  package->compatible ? "" : " incompatible");
         if (!package->compatible) {
             solar_os_shell_io_table_printf(term,
@@ -475,9 +472,10 @@ static void pkg_print_available(solar_os_shell_io_t *term)
         }
     }
     solar_os_module_catalog_free(catalog);
+    return ESP_OK;
 }
 
-static void pkg_install_module(solar_os_shell_io_t *term, const char *id)
+static esp_err_t pkg_install_module(solar_os_shell_io_t *term, const char *id)
 {
     pkg_install_shell_state_t state = {
         .term = term,
@@ -502,7 +500,12 @@ static void pkg_install_module(solar_os_shell_io_t *term, const char *id)
                                                           sizeof(detail));
     if (err != ESP_OK) {
         solar_os_shell_diag_esp(term, "pkg install", err, detail, NULL);
-        return;
+        return err;
+    }
+    if (result.compiled) {
+        solar_os_shell_io_printf(term, "pkg: %s %s %s is compiled into firmware\n",
+            solar_os_module_type_name(result.type), result.id, result.version);
+        return ESP_OK;
     }
     solar_os_shell_io_printf(term,
                              "pkg: installed %s %s %s (%u bytes) -> %s\n",
@@ -511,33 +514,132 @@ static void pkg_install_module(solar_os_shell_io_t *term, const char *id)
                              result.version,
                              (unsigned)result.bytes,
                              result.path);
+    return ESP_OK;
 }
+
+static void pkg_print_upgrade_plan(solar_os_shell_io_t *term,
+                                   const solar_os_module_upgrade_plan_t *plan)
+{
+    for (size_t i = 0; i < plan->count; ++i) {
+        const solar_os_module_upgrade_entry_t *entry = &plan->entries[i];
+        const solar_os_module_package_t *package = &plan->catalog->packages[entry->package_index];
+        solar_os_shell_io_table_printf(term, "%s %s: %s -> %s (%s)\n",
+            solar_os_module_type_name(package->type), package->id,
+            entry->installed ? (entry->previous_version[0] ? entry->previous_version : "unknown") : "not installed",
+            package->version, entry->installed ? "available for upgrade" : "required dependency");
+    }
+    solar_os_shell_io_printf(term, "pkg: %u to install or upgrade, %u held back; %u bytes\n",
+        (unsigned)plan->count, (unsigned)plan->held_count, (unsigned)plan->download_bytes);
+    if (plan->held_count) solar_os_shell_io_writeln(term,
+        "pkg: held modules are absent, incompatible, newer, or have unordered versions");
+    solar_os_shell_io_printf(term, "pkg: installed compatibility: %u verified for this OS, %u unverified, %u incompatible\n",
+        (unsigned)plan->verified_count, (unsigned)plan->unverified_count, (unsigned)plan->incompatible_count);
+    for (size_t i = 0; i < plan->catalog->count; ++i) {
+        const solar_os_module_package_t *package = &plan->catalog->packages[i];
+        if (package->installed && !package->compatible)
+            solar_os_shell_io_table_printf(term, "%s: catalog incompatible: %s\n", package->id, package->incompatibility);
+    }
+}
+
+static bool pkg_confirm_upgrade(solar_os_shell_io_t *term)
+{
+    solar_os_shell_io_write(term, "Apply these changes? [y/N] ");
+    solar_os_shell_io_flush(term);
+    for (;;) {
+        uint8_t ch;
+        size_t count;
+        if (pkg_read_input(term, &ch, 1U, &count) != ESP_OK) return false;
+        if (!count) { vTaskDelay(pdMS_TO_TICKS(PKG_NETWORK_WAIT_MS)); continue; }
+        if (ch == 'y' || ch == 'Y') { solar_os_shell_io_writeln(term, "y"); return true; }
+        if (ch == 'n' || ch == 'N' || ch == '\r' || ch == '\n' ||
+            ch == 0x03U || ch == 0x1dU || ch == SOLAR_OS_KEY_APP_EXIT || ch == SOLAR_OS_KEY_ESCAPE) {
+            solar_os_shell_io_writeln(term, "no"); return false;
+        }
+    }
+}
+
+static esp_err_t pkg_update_or_upgrade(pkg_network_worker_t *worker)
+{
+    solar_os_shell_io_t *term = worker->term;
+    pkg_install_shell_state_t state = {.term = term};
+    const solar_os_module_install_options_t options = {
+        .should_cancel = pkg_install_cancelled, .progress = pkg_install_progress, .user = &state,
+    };
+    const bool update = worker->action == PKG_NETWORK_UPDATE;
+    const char *command = update ? "pkg update" : "pkg upgrade";
+    char detail[160] = {0};
+    esp_err_t err;
+    uint32_t source_generation = 0;
+    if (update) {
+        solar_os_shell_io_writeln(term, "pkg: refreshing signed module catalog");
+        solar_os_shell_io_flush(term);
+        solar_os_module_catalog_t *catalog = NULL;
+        err = solar_os_module_catalog_fetch_ex(&catalog, pkg_install_cancelled, &state, detail, sizeof(detail));
+        if (catalog) source_generation = catalog->source_generation;
+        solar_os_module_catalog_free(catalog);
+        /* update promises to refresh the saved catalog used by upgrade. */
+        if (err == ESP_OK && detail[0]) err = ESP_FAIL;
+        if (err != ESP_OK) { solar_os_shell_diag_esp(term, command, err, detail, NULL); return err; }
+    }
+    solar_os_module_upgrade_plan_t *plan = NULL;
+    err = solar_os_module_upgrade_plan(worker->id, &options, &plan, detail, sizeof(detail));
+    if (err != ESP_OK) { solar_os_shell_diag_esp(term, command, err, detail, NULL); return err; }
+    if (update && source_generation != plan->catalog->source_generation) {
+        solar_os_module_upgrade_plan_free(plan);
+        solar_os_shell_diag_esp(term, command, ESP_ERR_INVALID_STATE,
+                                 "package source changed. Run 'pkg update' again", NULL);
+        return ESP_ERR_INVALID_STATE;
+    }
+    pkg_print_upgrade_plan(term, plan);
+    if (!update && plan->count) {
+        err = solar_os_module_upgrade_check(plan, &options, detail, sizeof(detail));
+        if (err == ESP_OK && (worker->assume_yes || pkg_confirm_upgrade(term))) {
+            solar_os_shell_io_printf(term, "pkg: upgrading; Ctrl+C, Esc, or %s stops\n",
+                                     solar_os_shell_io_app_exit_key(term));
+            size_t completed = 0;
+            err = solar_os_module_upgrade_apply(plan, &options, &completed, detail, sizeof(detail));
+            solar_os_shell_io_printf(term, "pkg: %u module(s) upgraded\n", (unsigned)completed);
+        } else if (err == ESP_OK) {
+            solar_os_shell_io_writeln(term, "pkg: upgrade cancelled");
+        }
+        if (err != ESP_OK) solar_os_shell_diag_esp(term, command, err, detail, NULL);
+    }
+    solar_os_module_upgrade_plan_free(plan);
+    return err;
+}
+
+static esp_err_t pkg_print_installed(solar_os_shell_io_t *term);
 
 static void pkg_network_task(void *arg)
 {
     pkg_network_worker_t *worker = (pkg_network_worker_t *)arg;
     if (worker != NULL) {
         if (worker->action == PKG_NETWORK_AVAILABLE) {
-            pkg_print_available(worker->term);
+            worker->result = pkg_print_available(worker->term);
+        } else if (worker->action == PKG_NETWORK_INSTALL) {
+            worker->result = pkg_install_module(worker->term, worker->id);
+        } else if (worker->action == PKG_NETWORK_INSTALLED) {
+            worker->result = pkg_print_installed(worker->term);
         } else {
-            pkg_install_module(worker->term, worker->id);
+            worker->result = pkg_update_or_upgrade(worker);
         }
         SOLAR_OS_LOGI("solar_os_shell",
                       "pkg network task stopped stack_min_free=%u bytes",
                       (unsigned)uxTaskGetStackHighWaterMark(NULL));
-        worker->done = true;
+        atomic_store(&worker->done, true);
     }
     solar_os_task_delete_internal(NULL);
 }
 
-static void pkg_run_network_worker(solar_os_shell_io_t *term,
+static esp_err_t pkg_run_network_worker(solar_os_shell_io_t *term,
                                    pkg_network_action_t action,
-                                   const char *id)
+                                   const char *id, bool assume_yes)
 {
     pkg_network_worker_t worker = {
         .term = term,
         .action = action,
         .id = id,
+        .assume_yes = assume_yes,
     };
 
     TaskHandle_t task = NULL;
@@ -550,21 +652,21 @@ static void pkg_run_network_worker(solar_os_shell_io_t *term,
                                              tskNO_AFFINITY,
                                              SOLAR_OS_TASK_ROLE_FOREGROUND) != pdPASS) {
         solar_os_shell_diag_esp(term,
-                                action == PKG_NETWORK_AVAILABLE ?
-                                    "pkg available" : "pkg install",
+                                "pkg",
                                 ESP_ERR_NO_MEM,
                                 "could not start the package network worker",
                                 NULL);
-        return;
+        return ESP_ERR_NO_MEM;
     }
 
     TickType_t delay = pdMS_TO_TICKS(PKG_NETWORK_WAIT_MS);
     if (delay == 0U) {
         delay = 1U;
     }
-    while (!worker.done) {
+    while (!atomic_load(&worker.done)) {
         vTaskDelay(delay);
     }
+    return worker.result;
 }
 
 static void pkg_remove_module(solar_os_shell_io_t *term, const char *id)
@@ -583,23 +685,33 @@ typedef struct {
     solar_os_shell_io_t *term;
     solar_os_module_type_t type;
     size_t count;
+    const solar_os_module_catalog_t *catalog;
+    const solar_os_module_install_options_t *options;
+    esp_err_t error;
 } pkg_installed_print_t;
 
 static bool pkg_print_installed_module(const char *id, void *user)
 {
     pkg_installed_print_t *print = (pkg_installed_print_t *)user;
+    solar_os_module_installed_info_t info;
+    print->error = solar_os_module_package_inspect(print->catalog, print->type, id, print->options, &info);
+    if (print->error != ESP_OK) return false;
     solar_os_shell_io_table_printf(print->term,
-                             "%s %s%s\n",
+                             "%s %s%s %s (%s)\n",
                              solar_os_module_type_name(print->type),
                              id,
-                             print->type == SOLAR_OS_MODULE_TYPE_LIBRARY ?
+                             info.compiled ? " (compiled)" : print->type == SOLAR_OS_MODULE_TYPE_LIBRARY ?
                                  (solar_os_native_module_active(print->type, id) ?
-                                     " (loaded)" : " (on storage)") : "");
+                                     " (loaded)" : " (on storage)") : "",
+                             info.version[0] ? info.version : "unknown",
+                             info.compatibility == SOLAR_OS_MODULE_COMPATIBILITY_VERIFIED ? "compatible with this OS" :
+                             info.compatibility == SOLAR_OS_MODULE_COMPATIBILITY_INCOMPATIBLE ? "incompatible with this OS" :
+                                                                                                 "compatibility unverified");
     print->count++;
     return true;
 }
 
-static void pkg_print_installed(solar_os_shell_io_t *term)
+static esp_err_t pkg_print_installed(solar_os_shell_io_t *term)
 {
     static const solar_os_module_type_t types[] = {
         SOLAR_OS_MODULE_TYPE_APP,
@@ -607,9 +719,15 @@ static void pkg_print_installed(solar_os_shell_io_t *term)
         SOLAR_OS_MODULE_TYPE_DRIVER,
         SOLAR_OS_MODULE_TYPE_LIBRARY,
     };
-    pkg_installed_print_t print = {
-        .term = term,
+    pkg_install_shell_state_t state = {.term = term};
+    const solar_os_module_install_options_t options = {
+        .should_cancel = pkg_install_cancelled, .user = &state,
     };
+    pkg_installed_print_t print = {.term = term, .options = &options};
+    solar_os_module_catalog_t *catalog = NULL;
+    char detail[128];
+    (void)solar_os_module_catalog_load(&catalog, detail, sizeof(detail));
+    print.catalog = catalog;
     solar_os_shell_io_writeln(term, "Installed modules:");
     for (size_t i = 0U; i < sizeof(types) / sizeof(types[0]); i++) {
         print.type = types[i];
@@ -617,18 +735,21 @@ static void pkg_print_installed(solar_os_shell_io_t *term)
             types[i],
             pkg_print_installed_module,
             &print);
-        if (err != ESP_OK) {
+        if (err != ESP_OK || print.error != ESP_OK) {
             solar_os_shell_diag_esp(term,
                                     "pkg installed",
-                                    err,
+                                    err != ESP_OK ? err : print.error,
                                     "could not read installed modules",
                                     NULL);
-            return;
+            solar_os_module_catalog_free(catalog);
+            return err != ESP_OK ? err : print.error;
         }
     }
     if (print.count == 0U) {
         solar_os_shell_io_writeln(term, "none");
     }
+    solar_os_module_catalog_free(catalog);
+    return ESP_OK;
 }
 #endif
 
@@ -642,6 +763,41 @@ static void pkg_print_system(solar_os_shell_io_t *term)
     pkg_print_wrapped_list(term, "Required capabilities", SOLAR_OS_PACKAGE_REQUIRED_CAPABILITIES);
     pkg_print_build_unit_tree(term, "Build units", SOLAR_OS_PACKAGE_LIST);
 }
+
+#if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+static esp_err_t pkg_source(solar_os_context_t *ctx, int argc, char **argv)
+{
+    solar_os_shell_io_t *term = terminal(ctx);
+    char detail[128] = {0};
+    esp_err_t err = ESP_OK;
+    if (argc == 3 && !strcmp(argv[2], "reset")) {
+        err = solar_os_module_source_reset();
+    } else if (argc == 5 && !strcmp(argv[3], "--key") && strcmp(argv[2], "reset")) {
+        char path[SOLAR_OS_STORAGE_PATH_MAX];
+        err = solar_os_shell_resolve_path(ctx, argv[4], path, sizeof(path));
+        if (err == ESP_OK) err = solar_os_module_source_set(argv[2], path, detail, sizeof(detail));
+    } else if (argc != 2) {
+        solar_os_shell_diag_problem(term, "pkg source", "a custom URL requires a public key file",
+                                    "pkg source [reset | URL --key PUBLIC.pem]", NULL);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (err == ESP_OK) {
+        char url[SOLAR_OS_MODULE_PACKAGE_URL_MAX];
+        bool custom;
+        err = solar_os_module_source_get(url, sizeof(url), &custom);
+        if (err == ESP_OK) {
+            solar_os_shell_io_printf(term, "pkg source: %s (%s key)%s\n", url,
+                                     custom ? "custom" : "built-in", argc > 2 ? " saved" : "");
+            return ESP_OK;
+        }
+        strlcpy(detail, "use 'pkg source reset' to restore the built-in source", sizeof(detail));
+    } else if (err == ESP_ERR_INVALID_STATE && !detail[0]) {
+        strlcpy(detail, "another package operation is running", sizeof(detail));
+    }
+    solar_os_shell_diag_esp(term, "pkg source", err, detail, NULL);
+    return err;
+}
+#endif
 
 void solar_os_shell_cmd_pkg(solar_os_context_t *ctx, int argc, char **argv)
 {
@@ -667,17 +823,44 @@ void solar_os_shell_cmd_pkg(solar_os_context_t *ctx, int argc, char **argv)
         return;
     }
 #if SOLAR_OS_PACKAGE_SERVICE_NATIVE_MODULES
+    if (strcmp(argv[1], "source") == 0) {
+        const esp_err_t err = pkg_source(ctx, argc, argv);
+        solar_os_shell_session_set_exit_result(ctx->shell_session, err == ESP_OK ? 0 : 1, NULL);
+        return;
+    }
     if (argc == 2 && strcmp(argv[1], "available") == 0) {
-        pkg_run_network_worker(term, PKG_NETWORK_AVAILABLE, NULL);
+        const esp_err_t err = pkg_run_network_worker(term, PKG_NETWORK_AVAILABLE, NULL, false);
+        solar_os_shell_session_set_exit_result(ctx->shell_session, err == ESP_OK ? 0 : 1, NULL);
         return;
     }
     if (argc == 2 && strcmp(argv[1], "installed") == 0) {
-        pkg_print_installed(term);
+        const esp_err_t err = pkg_run_network_worker(term, PKG_NETWORK_INSTALLED, NULL, false);
+        solar_os_shell_session_set_exit_result(ctx->shell_session, err == ESP_OK ? 0 : 1, NULL);
         return;
     }
     if (argc == 3 && strcmp(argv[1], "install") == 0) {
-        pkg_run_network_worker(term, PKG_NETWORK_INSTALL, argv[2]);
+        const esp_err_t err = pkg_run_network_worker(term, PKG_NETWORK_INSTALL, argv[2], false);
+        solar_os_shell_session_set_exit_result(ctx->shell_session, err == ESP_OK ? 0 : 1, NULL);
         return;
+    }
+    if (argc == 2 && strcmp(argv[1], "update") == 0) {
+        const esp_err_t err = pkg_run_network_worker(term, PKG_NETWORK_UPDATE, NULL, false);
+        solar_os_shell_session_set_exit_result(ctx->shell_session, err == ESP_OK ? 0 : 1, NULL);
+        return;
+    }
+    if (argc >= 2 && argc <= 4 && strcmp(argv[1], "upgrade") == 0) {
+        const char *id = NULL;
+        bool assume_yes = false, valid = true;
+        for (int i = 2; i < argc; ++i) {
+            if (!strcmp(argv[i], "-y") && !assume_yes) assume_yes = true;
+            else if (argv[i][0] != '-' && !id) id = argv[i];
+            else valid = false;
+        }
+        if (valid) {
+            const esp_err_t err = pkg_run_network_worker(term, PKG_NETWORK_UPGRADE, id, assume_yes);
+            solar_os_shell_session_set_exit_result(ctx->shell_session, err == ESP_OK ? 0 : 1, NULL);
+            return;
+        }
     }
     if (argc == 3 && strcmp(argv[1], "remove") == 0) {
         pkg_remove_module(term, argv[2]);
@@ -685,22 +868,29 @@ void solar_os_shell_cmd_pkg(solar_os_context_t *ctx, int argc, char **argv)
     }
     if (argc == 3 && strcmp(argv[1], "unload") == 0) {
         char detail[128] = {0};
-        const esp_err_t err = solar_os_native_module_deactivate(
-            SOLAR_OS_MODULE_TYPE_LIBRARY, argv[2], detail, sizeof(detail));
+        esp_err_t err = ESP_ERR_NOT_FOUND;
+        solar_os_module_type_t unloaded_type = SOLAR_OS_MODULE_TYPE_INVALID;
+        for (solar_os_module_type_t type = SOLAR_OS_MODULE_TYPE_JOB; type <= SOLAR_OS_MODULE_TYPE_LIBRARY; ++type) {
+            if (!solar_os_native_module_active(type, argv[2])) continue;
+            err = solar_os_native_module_deactivate(type, argv[2], detail, sizeof(detail));
+            unloaded_type = type;
+            break;
+        }
         if (err != ESP_OK) solar_os_shell_diag_esp(term, "pkg unload", err, detail, NULL);
-        else solar_os_shell_io_printf(term, "pkg: unloaded library %s\n", argv[2]);
+        else solar_os_shell_io_printf(term, "pkg: unloaded %s %s\n", solar_os_module_type_name(unloaded_type), argv[2]);
         return;
     }
     static const char * const subcommands[] = {
-        "system", "available", "installed", "install", "remove", "unload",
+        "system", "source", "available", "installed", "install", "update", "upgrade", "remove", "unload",
     };
     solar_os_shell_diag_subcommand(term,
                                    "pkg",
                                    argc,
                                    argv,
-                                   "pkg [system|available|installed|install <module>|remove <module>|unload <library>]",
+                                   "pkg [system|source|available|installed|install <module>|update|upgrade [-y] [module]|remove <module>|unload <module>]",
                                    subcommands,
                                    sizeof(subcommands) / sizeof(subcommands[0]));
+    solar_os_shell_session_set_exit_result(ctx->shell_session, 1, NULL);
 #else
     solar_os_shell_diag_unexpected(term, "pkg", argv[1], "pkg [system]");
 #endif
@@ -1053,6 +1243,36 @@ void solar_os_shell_cmd_power(solar_os_context_t *ctx, int argc, char **argv)
                                    sizeof(power_commands) / sizeof(power_commands[0]));
 }
 
+static void status_print_brief(solar_os_shell_io_t *io)
+{
+    solar_os_terminal_t *display = solar_os_shell_io_terminal(io);
+    if (display == NULL) {
+        solar_os_shell_io_writeln(io, "status --brief requires a display shell");
+        return;
+    }
+
+    solar_os_status_bar_t status = {0};
+    solar_os_terminal_get_status_bar(display, &status);
+    if (status.time_valid) {
+        solar_os_shell_io_table_printf(io, "%02u:%02u",
+            (unsigned)status.hour, (unsigned)status.minute);
+    } else {
+        solar_os_shell_io_table_write(io, "--:--");
+    }
+    solar_os_shell_io_newline(io);
+    solar_os_shell_io_table_printf(io, "WiFi %s",
+        status.wifi_has_ip ? "online" : status.wifi_connected ? "link" :
+        status.wifi_started ? "idle" : "off");
+    solar_os_shell_io_newline(io);
+    if (status.battery_valid) {
+        solar_os_shell_io_table_printf(io, "Bat %u%%%s",
+            (unsigned)status.battery_percent, status.battery_external_power ? " +" : "");
+    } else {
+        solar_os_shell_io_table_write(io, "Bat --");
+    }
+    solar_os_shell_io_newline(io);
+}
+
 void solar_os_shell_cmd_status(solar_os_context_t *ctx, int argc, char **argv)
 {
 #if SOLAR_OS_PACKAGE_SERVICE_BLE
@@ -1077,8 +1297,16 @@ void solar_os_shell_cmd_status(solar_os_context_t *ctx, int argc, char **argv)
 #endif
     solar_os_shell_io_t *term = terminal(ctx);
 
-    if (argc != 1) {
-        solar_os_shell_diag_unexpected(term, "status", argv[1], "status");
+    if (argc == 2 && strcmp(argv[1], "--brief") == 0) {
+        status_print_brief(term);
+        return;
+    }
+    if (argc == 1 && report_is_narrow(term, 32U)) {
+        status_print_brief(term);
+        return;
+    }
+    if (argc != 1 && !(argc == 2 && strcmp(argv[1], "--full") == 0)) {
+        solar_os_shell_diag_unexpected(term, "status", argv[1], "status [--brief|--full]");
         return;
     }
 
@@ -1840,13 +2068,25 @@ void solar_os_shell_cmd_mem(solar_os_context_t *ctx, int argc, char **argv)
         const size_t capacity = 513U;
         solar_os_memory_owner_status_t *owners = solar_os_memory_calloc(capacity,
             sizeof(*owners), SOLAR_OS_MEMORY_EXTERNAL_PREFERRED, "mem.diagnostics");
-        if (!owners) { solar_os_shell_io_table_writeln(term, "Not enough memory for owner snapshot"); return; }
+        if (!owners) {
+            solar_os_shell_io_table_writeln(term, "Not enough memory for owner snapshot");
+            return;
+        }
         size_t count = solar_os_memory_get_owners(owners, capacity);
-        solar_os_shell_io_table_writeln(term, "MANAGED OWNER            BYTES   OBJECTS MOVABLE  LARGEST");
-        for (size_t i = 0; i < count; ++i)
-            solar_os_shell_io_table_printf(term, "%-23s %7u %7u %7u %7u\n", owners[i].owner,
-                (unsigned)owners[i].bytes, (unsigned)owners[i].allocations,
-                (unsigned)owners[i].movable_bytes, (unsigned)owners[i].largest);
+        const bool narrow = report_is_narrow(term, 56U);
+        solar_os_shell_io_table_writeln(term, narrow ? "   BYTES OWNER" :
+            "MANAGED OWNER            BYTES   OBJECTS MOVABLE  LARGEST");
+        for (size_t i = 0; i < count; ++i) {
+            const solar_os_memory_owner_status_t *owner = &owners[i];
+            if (narrow) {
+                solar_os_shell_io_table_printf(term, "%8u %s\n",
+                    (unsigned)owner->bytes, owner->owner);
+                continue;
+            }
+            solar_os_shell_io_table_printf(term, "%-23s %7u %7u %7u %7u\n",
+                owner->owner, (unsigned)owner->bytes, (unsigned)owner->allocations,
+                (unsigned)owner->movable_bytes, (unsigned)owner->largest);
+        }
         solar_os_memory_free(owners);
         return;
     }
@@ -1880,6 +2120,15 @@ void solar_os_shell_cmd_mem(solar_os_context_t *ctx, int argc, char **argv)
     }
 
     solar_os_memory_get_status(&status);
+    if (argc == 1 && report_is_narrow(term, 48U)) {
+        char internal[16], external[16], dma[16];
+        format_bytes(status.internal.free, internal, sizeof(internal));
+        format_bytes(status.external.free, external, sizeof(external));
+        format_bytes(status.dma.free, dma, sizeof(dma));
+        solar_os_shell_io_table_printf(term, "SRAM %s free\nPSRAM %s free\nDMA %s free\n",
+            internal, external, dma);
+        return;
+    }
     mem_print_region(term, "Internal", &status.internal);
     mem_print_region(term, "PSRAM", &status.external);
     mem_print_region(term, "DMA", &status.dma);
@@ -2189,19 +2438,21 @@ void solar_os_shell_cmd_df(solar_os_context_t *ctx, int argc, char **argv)
 {
     solar_os_shell_io_t *term = terminal(ctx);
 
-    (void)argv;
-
     if (argc != 1) {
         solar_os_shell_diag_unexpected(term, "df", argv[1], "df");
         return;
     }
 
+    const bool narrow = report_is_narrow(term, 50U);
     bool any = false;
-    solar_os_shell_io_table_writeln(term, "Filesystem  Total    Used     Free     Use% Mount");
+    if (!narrow) {
+        solar_os_shell_io_table_writeln(term, "Filesystem  Total    Used     Free     Use% Mount");
+    }
 
     const esp_err_t scan_err = solar_os_storage_rescan();
     if (scan_err != ESP_OK && scan_err != ESP_ERR_NOT_SUPPORTED) {
-        solar_os_shell_io_table_printf(term, "sd         read failed: %s\n", solar_os_shell_error_text(scan_err));
+        solar_os_shell_io_table_printf(term, "sd         read failed: %s\n",
+            solar_os_shell_error_text(scan_err));
         any = true;
     }
 
@@ -2219,30 +2470,28 @@ void solar_os_shell_cmd_df(solar_os_context_t *ctx, int argc, char **argv)
 
         const esp_err_t err = solar_os_storage_get_usage_for_path(mount.mount_point, &usage);
         if (err != ESP_OK) {
-            solar_os_shell_io_table_printf(term,
-                                     "%-10s read failed: %s\n",
-                                     mount.name,
-                                     solar_os_shell_error_text(err));
+            solar_os_shell_io_table_printf(term, "%-10s read failed: %s\n",
+                mount.name, solar_os_shell_error_text(err));
             any = true;
             continue;
         }
 
         format_bytes(usage.total_bytes, total, sizeof(total));
-        format_bytes(usage.used_bytes, used, sizeof(used));
         format_bytes(usage.free_bytes, free_space, sizeof(free_space));
+        any = true;
+        if (narrow) {
+            solar_os_shell_io_table_printf(term, "%s\nFree  %s\nTotal %s\n",
+                mount.mount_point, free_space, total);
+            continue;
+        }
+
+        format_bytes(usage.used_bytes, used, sizeof(used));
         const uint32_t used_percent = usage.total_bytes > 0 ?
             (uint32_t)((usage.used_bytes * 100ULL) / usage.total_bytes) :
             0U;
 
-        solar_os_shell_io_table_printf(term,
-                                 "%-10s %-8s %-8s %-8s %3u%% %s\n",
-                                 mount.name,
-                                 total,
-                                 used,
-                                 free_space,
-                                 (unsigned)used_percent,
-                                 mount.mount_point);
-        any = true;
+        solar_os_shell_io_table_printf(term, "%-10s %-8s %-8s %-8s %3u%% %s\n",
+            mount.name, total, used, free_space, (unsigned)used_percent, mount.mount_point);
     }
 
     if (!any) {
@@ -2313,7 +2562,9 @@ void solar_os_shell_cmd_top(solar_os_context_t *ctx, int argc, char **argv)
         }
     }
 
-    solar_os_shell_io_table_writeln(term, "TASK         S PRI CPU% STACK");
+    const bool narrow = report_is_narrow(term, 32U);
+    solar_os_shell_io_table_writeln(term, narrow ? "Task / S Pri CPU Stack" :
+                                                 "TASK         S PRI CPU% STACK");
     for (UBaseType_t i = 0; i < task_count; i++) {
         char stack_free[16];
         const char *name = tasks[i].pcTaskName != NULL ? tasks[i].pcTaskName : "?";
@@ -2328,14 +2579,17 @@ void solar_os_shell_cmd_top(solar_os_context_t *ctx, int argc, char **argv)
 #else
         const uint64_t cpu_tenths = 0ULL;
 #endif
-        solar_os_shell_io_table_printf(term,
-                                 "%-12.12s %c %3u %3" PRIu64 ".%u %s\n",
-                                 name,
-                                 task_state_char(tasks[i].eCurrentState),
-                                 (unsigned)tasks[i].uxCurrentPriority,
-                                 cpu_tenths / 10ULL,
-                                 (unsigned)(cpu_tenths % 10ULL),
-                                 stack_free);
+        if (narrow) {
+            solar_os_shell_io_table_printf(term, "%s\n  %c p%u %" PRIu64 ".%u%% %s\n",
+                name, task_state_char(tasks[i].eCurrentState),
+                (unsigned)tasks[i].uxCurrentPriority, cpu_tenths / 10U,
+                (unsigned)(cpu_tenths % 10U), stack_free);
+            continue;
+        }
+        solar_os_shell_io_table_printf(term, "%-12.12s %c %3u %3" PRIu64 ".%u %s\n",
+            name, task_state_char(tasks[i].eCurrentState),
+            (unsigned)tasks[i].uxCurrentPriority, cpu_tenths / 10U,
+            (unsigned)(cpu_tenths % 10U), stack_free);
     }
 
     solar_os_memory_free(tasks);

@@ -9,7 +9,10 @@
 #define SOLAR_OS_TIMEZONE_NAME_MAX 32
 #define SOLAR_OS_TIMEZONE_POSIX_MAX 80
 #define SOLAR_OS_NTP_DEFAULT_SERVER "pool.ntp.org"
-#define SOLAR_OS_NTP_DEFAULT_TIMEOUT_MS 15000U
+/* lwIP's first request waits up to 5 s; a lost reply costs its 15 s receive
+ * timeout plus its 15 s retry delay, so the second request goes out by 35 s.
+ * The wait leaves 5 s for that retry (tests/test_ntp_timeout.py). */
+#define SOLAR_OS_NTP_DEFAULT_TIMEOUT_MS 40000U
 
 typedef struct {
     uint16_t year;
@@ -36,7 +39,10 @@ typedef struct {
 esp_err_t solar_os_time_init(void);
 esp_err_t solar_os_time_register_provider(const char *owner,
                                           const solar_os_time_provider_t *provider);
+/* ESP_ERR_INVALID_STATE leaves the provider active. Retain its callback
+ * state and retry removal after the borrowed call finishes. */
 esp_err_t solar_os_time_unregister_provider(const char *owner);
+esp_err_t solar_os_time_unregister_provider_owned(const char *owner, const void *user);
 bool solar_os_time_has_provider(void);
 uint64_t solar_os_time_uptime_ms(void);
 void solar_os_time_format_uptime(uint64_t uptime_ms, char *buffer, size_t len);

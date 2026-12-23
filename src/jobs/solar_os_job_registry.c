@@ -1,9 +1,11 @@
 #include "solar_os_job_registry.h"
 
 #include <stddef.h>
-#include <string.h>
 
 #include "solar_os_config.h"
+#if SOLAR_OS_PACKAGE_JOB_MODEL_UPLOAD
+#include "solar_os_model_upload_job.h"
+#endif
 #if SOLAR_OS_PACKAGE_JOB_SCREEN_KEYBOARD
 #include "solar_os_screen_keyboard_job.h"
 #endif
@@ -79,6 +81,9 @@
 #if SOLAR_OS_PACKAGE_JOB_MESHCORE_BLE
 #include "solar_os_meshcore_ble_job.h"
 #endif
+#if SOLAR_OS_PACKAGE_JOB_RETICULUM
+#include "solar_os_reticulum_job.h"
+#endif
 #if SOLAR_OS_PACKAGE_JOB_NTP_SYNC
 #include "solar_os_ntp_sync_job.h"
 #endif
@@ -111,6 +116,9 @@
 #endif
 
 static const solar_os_job_registry_entry_t registered_jobs[] = {
+#if SOLAR_OS_PACKAGE_JOB_MODEL_UPLOAD
+    {"model-upload", "program models through a processor provider", &solar_os_model_upload_job},
+#endif
 #if SOLAR_OS_PACKAGE_JOB_SCREEN_KEYBOARD
     {"screen-keyboard", "touch and arrow-controlled screen keyboard", &solar_os_screen_keyboard_job},
 #endif
@@ -186,6 +194,9 @@ static const solar_os_job_registry_entry_t registered_jobs[] = {
 #if SOLAR_OS_PACKAGE_JOB_MESHCORE_BLE
     {"meshcore-ble", "MeshCore companion over BLE", &solar_os_meshcore_ble_job},
 #endif
+#if SOLAR_OS_PACKAGE_JOB_RETICULUM
+    {"reticulum", "Reticulum network stack over TCP and LoRa", &solar_os_reticulum_job},
+#endif
 #if SOLAR_OS_PACKAGE_JOB_NTP_SYNC
     {"ntp-sync", "periodic RTC NTP sync", &solar_os_ntp_sync_job},
 #endif
@@ -232,20 +243,4 @@ const solar_os_job_registry_entry_t *solar_os_job_registry_get(size_t index)
     }
 
     return &registered_jobs[index];
-}
-
-const solar_os_job_registry_entry_t *solar_os_job_registry_find(const char *name)
-{
-    if (name == NULL) {
-        return NULL;
-    }
-
-    for (size_t i = 0; i < registered_job_count; i++) {
-        if (registered_jobs[i].name != NULL &&
-            strcmp(registered_jobs[i].name, name) == 0) {
-            return &registered_jobs[i];
-        }
-    }
-
-    return NULL;
 }
